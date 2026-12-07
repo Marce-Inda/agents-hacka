@@ -284,6 +284,7 @@
       "orch-fix-defect": "Claude-Code-only orch-* orchestration",
       "orch-pipeline": "Claude-Code-only orch-* orchestration",
       "orch-refine-code": "Claude-Code-only orch-* orchestration",
+      "orchestrate-project": "multi-agent project coordination depends on the full ECC orchestration workflows and agent roster",
       "plan-canvas": "Claude-Code-only plan canvas server",
       "plan-orchestrate": "ECC orchestration prompt generator over the full catalog",
       "plankton-code-quality": "Claude-Code-only write-time hooks",

@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0d1511">
+  <title>ECC · Espacio de trabajo</title>
+  <link rel="stylesheet" href="/workspace-assets/styles.css">
+  <script type="module" src="/workspace-assets/app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Ir al espacio de trabajo</a>
+  <header class="topbar">
+    <div class="topbar-group">
+      <button id="history-toggle" class="icon-button" type="button" aria-label="Mostrar u ocultar proyectos e historial" aria-controls="history" aria-expanded="true"><span class="pane-icon pane-icon-left" aria-hidden="true"></span></button>
+      <button id="home-button" class="brand" type="button" aria-label="ECC, inicio">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span>ECC <small>Workspace</small></span>
+      </button>
+    </div>
+    <div class="topbar-group">
+      <span id="runtime" class="runtime" role="status" hidden></span>
+      <button id="theme-toggle" class="icon-button theme-button" type="button" aria-label="Cambiar tema" title="Cambiar tema"><span aria-hidden="true">◐</span></button>
+      <button id="chat-toggle" class="button chat-toggle" type="button" aria-controls="chat" aria-expanded="false" disabled><span class="pane-icon pane-icon-right" aria-hidden="true"></span> Chat</button>
+    </div>
+  </header>
+  <div id="layout" class="layout">
+    <aside id="history" class="history panel" aria-label="Proyectos e historial">
+      <div class="panel-heading"><h2>Proyectos</h2><button id="new-project" class="icon-button new-button" type="button" aria-label="Abrir o crear un proyecto" title="Abrir o crear un proyecto">+</button></div>
+      <nav id="history-content" aria-label="Conversaciones de proyectos"></nav>
+    </aside>
+    <main id="main" class="main" tabindex="-1" aria-busy="true">
+      <p class="initial-message" role="status">Abriendo el espacio de trabajo…</p>
+    </main>
+    <aside id="chat" class="chat panel" aria-label="Chat del proyecto" hidden>
+      <div class="panel-heading"><h2>Chat del proyecto</h2><button id="close-chat" class="icon-button" type="button" aria-label="Cerrar chat">×</button></div>
+      <div id="chat-messages" class="chat-messages" role="log" aria-label="Mensajes"></div>
+      <form id="chat-form" class="chat-form">
+        <label for="chat-input">Pregunta o ajuste</label>
+        <textarea id="chat-input" rows="3" maxlength="16000" required placeholder="Por ejemplo, ¿qué pruebas faltan?"></textarea>
+        <div class="chat-actions">
+          <button class="button" type="submit" value="chat">Enviar</button>
+          <button class="button primary" type="submit" value="plan">Actualizar plan</button>
+        </div>
+      </form>
+    </aside>
+  </div>
+  <div id="notice" class="notice" role="alert" hidden><span id="notice-message"></span><button id="close-notice" class="icon-button" type="button" aria-label="Cerrar aviso">×</button></div>
+  <noscript>Activa JavaScript para usar el espacio de trabajo.</noscript>
+</body>
+</html>

@@ -1,0 +1,242 @@
+const formatter = new Intl.DateTimeFormat('es', { dateStyle: 'short', timeStyle: 'short' });
+const formatTime = value => value && Number.isFinite(Date.parse(value)) ? formatter.format(new Date(value)) : '';
+const statusLabels = Object.freeze({
+  planning: 'Preparando plan', awaiting_approval: 'Requiere aprobación', running: 'En curso',
+  completed: 'Terminado', blocked: 'Bloqueado', queued: 'En espera',
+});
+const eventLabels = Object.freeze({
+  approved: 'Aprobación', blocked: 'Bloqueo', command: 'Comando', file: 'Archivos',
+  runtime: 'Ejecución', started: 'Inicio', test: 'Prueba', verified: 'Verificación',
+});
+
+export function element(tag, attrs = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (key === 'click') node.addEventListener('click', value);
+    else if (key === 'submit') node.addEventListener('submit', value);
+    else if (key === 'className') node.className = value;
+    else if (key === 'disabled' || key === 'required' || key === 'open' || key === 'hidden') node[key] = value;
+    else if (value != null) node.setAttribute(key, value);
+  }
+  for (const child of children.flat()) if (child != null) node.append(child);
+  return node;
+}
+
+const button = (label, click, className = 'button') => element('button', { type: 'button', className, click }, label);
+const text = (content, className) => element('p', { className }, content);
+const status = value => element('span', { className: 'status', 'data-status': value }, statusLabels[value] ?? value);
+
+function projectChoices(onChoose) {
+  const choices = [
+    ['greenfield', '+', 'Empezar desde cero', 'Describe lo que quieres construir y reúne tus ideas o documentación.'],
+    ['existing', '↗', 'Proyecto existente', 'Abre una carpeta de código y define qué quieres agregar, corregir o cambiar.'],
+  ];
+  return element('div', { className: 'choices' }, choices.map(([mode, icon, title, description]) =>
+    element('button', { type: 'button', className: 'choice', click: () => onChoose(mode) },
+      element('span', { className: 'choice-mark', 'aria-hidden': 'true' }, icon),
+      element('span', { className: 'choice-title' }, title), element('span', { className: 'choice-arrow', 'aria-hidden': 'true' }, '→'),
+      element('small', {}, description))));
+}
+
+function resumeProjects(projects, onResume) {
+  return projects.length ? element('section', { className: 'resume' },
+    element('h2', {}, 'Retomar un proyecto'),
+    element('div', { className: 'resume-list' },
+      projects.map(project => button(project.name, () => onResume(project))))) : null;
+}
+
+export function createLanding(projects, onChoose, onResume) {
+  return element('section', { className: 'landing', 'aria-labelledby': 'landing-title' },
+    element('h1', { id: 'landing-title' }, '¿En qué vamos a trabajar?'),
+    text('Selecciona un punto de partida. Revisa quién hará cada tarea y sigue el avance desde el mismo lugar.', 'lead'),
+    projectChoices(onChoose),
+    resumeProjects(projects, onResume));
+}
+
+const MAX_FILES = 500;
+const MAX_BYTES = 12 * 1024 * 1024;
+const privateFolders = new Set(['.git', '.agents', '.codex', '.claude', '.ssh', 'node_modules']);
+
+function picker(label, directory, addFiles) {
+  const input = element('input', { type: 'file', multiple: '', 'aria-label': label, webkitdirectory: directory ? '' : null });
+  input.addEventListener('change', () => {
+    addFiles(Array.from(input.files));
+    input.value = '';
+  });
+  return element('label', { className: 'button file-picker' }, label, input);
+}
+
+export function createFilePicker() {
+  let selected = [];
+  const list = element('ul', { className: 'selected-files', 'aria-label': 'Archivos seleccionados', hidden: true });
+  const error = text('', 'field-note blocker');
+  error.hidden = true;
+  error.setAttribute('role', 'status');
+  const refresh = () => {
+    list.hidden = selected.length === 0;
+    list.replaceChildren(...selected.map(file => element('li', {},
+      file.webkitRelativePath || file.name, ' ',
+      button('Quitar', () => { selected = selected.filter(item => item !== file); refresh(); }))));
+  };
+  const add = files => {
+    error.hidden = true;
+    const accepted = files.filter(file => !(file.webkitRelativePath || file.name).split('/')
+      .some(part => privateFolders.has(part.toLowerCase())));
+    const merged = new Map([...selected, ...accepted].map(file => [file.webkitRelativePath || file.name, file]));
+    const proposed = [...merged.values()];
+    if (proposed.length > MAX_FILES || proposed.reduce((sum, file) => sum + file.size, 0) > MAX_BYTES) {
+      error.textContent = 'Puedes adjuntar hasta 500 archivos y 12 MiB en total.';
+      error.hidden = false;
+      return;
+    }
+    if (accepted.length < files.length) {
+      error.textContent = 'Se omitieron carpetas internas, privadas o de dependencias.';
+      error.hidden = false;
+    }
+    selected = proposed;
+    refresh();
+  };
+  return {
+    view: element('div', {},
+      element('div', { className: 'file-actions' }, picker('Adjuntar archivos', false, add), picker('Adjuntar carpeta', true, add)),
+      error, list),
+    getFiles: () => selected,
+    clear: () => { selected = []; error.hidden = true; refresh(); },
+  };
+}
+
+export function createSetup(mode, projects, handlers) {
+  const existing = mode === 'existing';
+  const files = createFilePicker();
+  const submitButton = element('button', { type: 'submit', className: 'button primary' }, 'Crear espacio');
+  const name = element('input', { type: 'text', id: 'project-name', required: true, maxlength: 120, autocomplete: 'off' });
+  const target = element('input', { type: 'text', id: 'project-target', maxlength: 2048, spellcheck: 'false', placeholder: '/ruta/al/proyecto', 'aria-describedby': 'target-help' });
+  const request = element('textarea', { id: 'project-request', rows: 4, maxlength: 16000,
+    placeholder: existing ? 'Por ejemplo, agrega exportación CSV a los reportes.' : 'Por ejemplo, necesito un gestor de tareas para mi equipo.' });
+  const form = element('form', { className: 'form-card', submit: event => {
+    event.preventDefault();
+    handlers.onCreate({ name: name.value, target: target.value, request: request.value, files: files.getFiles() }, submitButton);
+  } },
+  element('div', { className: 'field' }, element('label', { for: name.id }, 'Nombre del proyecto'), name),
+  existing ? element('div', { className: 'field' },
+    element('label', { for: target.id }, 'Ruta absoluta de la carpeta local'), target,
+    element('p', { className: 'field-note', id: 'target-help' }, 'Indica la ruta para trabajar sobre esa carpeta. Si adjuntas una carpeta y dejas la ruta vacía, se trabajará sobre una copia.')) : null,
+  element('div', { className: 'field' }, element('label', { for: request.id }, '¿Qué quieres hacer?'), request),
+  files.view, element('div', { className: 'form-actions' }, submitButton));
+  return element('section', { className: 'setup' }, button('← Inicio', handlers.onHome, 'button back'),
+    element('h1', {}, existing ? 'Abrir un proyecto existente' : 'Empezar desde cero'),
+    text(existing ? 'Usa una carpeta local o importa una copia del proyecto.' : 'Agrega una idea y, si tienes material de referencia, adjúntalo.', 'lead'),
+    form, resumeProjects(projects, handlers.onResume));
+}
+
+function eventList(events) {
+  return element('ul', { className: 'events' }, events.slice(-40).map(event => element('li', {},
+    event.at ? element('time', { className: 'event-time', datetime: event.at }, formatTime(event.at)) : null,
+    eventLabels[event.kind] ? element('strong', { className: 'event-kind' }, eventLabels[event.kind]) : null,
+    event.text || event.kind)));
+}
+
+function progressView(progress) {
+  const total = Number(progress?.total) || 0;
+  if (!total) return null;
+  const completed = Math.max(0, Math.min(total, Number(progress.completed) || 0));
+  const percent = Math.round(Math.max(0, Math.min(100, Number(progress.percent) || 0)));
+  return element('div', {},
+    element('div', { className: 'progress-label' },
+      element('span', {}, completed + ' de ' + total + ' hitos verificados'), element('strong', {}, percent + ' %')),
+    element('progress', { value: percent, max: 100, 'aria-label': 'Avance de hitos verificados' }));
+}
+
+function dependencyNames(step, ids) {
+  if (Array.isArray(step.dependsOn)) return step.dependsOn.map(id => ids.get(id) || id);
+  return step.dependsOn ? [ids.get(step.dependsOn) || step.dependsOn] : [];
+}
+
+function stepDetails(step, number, ids, open) {
+  const deps = dependencyNames(step, ids);
+  const events = step.events ?? [];
+  const timing = [step.startedAt && 'Inicio ' + formatTime(step.startedAt),
+    step.finishedAt && 'Fin ' + formatTime(step.finishedAt)].filter(Boolean).join(' · ');
+  return element('li', { className: 'step-card', 'data-status': step.status },
+    element('details', { 'data-step-id': step.id, open },
+      element('summary', {},
+        element('div', { className: 'step-heading' }, element('span', { className: 'step-index' }, String(number).padStart(2, '0')),
+          element('h3', {}, step.agent), status(step.status)),
+        text(step.responsibility, 'step-responsibility')),
+      element('div', { className: 'step-body' },
+        deps.length ? text('Depende de ' + deps.join(', '), 'step-deps') : null,
+        timing ? text(timing, 'step-time') : null,
+        step.result ? text(step.result, 'step-result') : null,
+        progressView(step.progress),
+        events.length ? eventList(events) : text('Todavía no hay actividad registrada.', 'small-text'))));
+}
+
+function approvalButton(run, onApprove) {
+  const approve = button('Aprobar y ejecutar', () => onApprove(run.id, approve), 'button primary');
+  return element('div', { className: 'form-actions' }, approve);
+}
+
+function changedFiles(changes) {
+  if (!changes) return null;
+  const labels = { added: 'Nuevo', modified: 'Modificado', deleted: 'Eliminado' };
+  return element('details', { className: 'run-activity' },
+    element('summary', {}, 'Archivos con cambios · ' + changes.total),
+    changes.complete ? null : text('La comprobación fue parcial.', 'small-text'),
+    changes.files.length ? element('ul', { className: 'attachment-list' },
+      changes.files.map(file => element('li', {}, (labels[file.kind] || file.kind) + ' · ' + file.path))) :
+      text('No se detectaron cambios en los archivos comprobados.', 'small-text'));
+}
+
+export function createRunView(run, openSteps, onApprove) {
+  if (!run) return null;
+  const steps = run.steps ?? [];
+  const ids = new Map(steps.map(step => [step.id, step.agent]));
+  const active = steps.find(step => step.status === 'running');
+  const queued = steps.find(step => step.status === 'queued');
+  const open = id => openSteps === null ? steps.some(step => step.id === id && ['running', 'blocked'].includes(step.status)) : openSteps.has(id);
+  return element('section', { className: 'run-view session', 'aria-label': 'Plan y seguimiento' },
+    element('section', { className: 'overview' },
+      element('div', { className: 'section-heading' }, element('h2', {}, 'Plan de trabajo'), status(run.status)),
+      run.summary ? text(run.summary) : null,
+      run.workflow ? text('Flujo · ' + run.workflow, 'small-text') : null,
+      progressView(run.progress),
+      active || queued ? element('div', { className: 'phase-summary' },
+        active ? element('p', {}, element('strong', {}, 'Ahora'), ' · ' + active.agent + ' · ' + active.responsibility) : null,
+        queued ? element('p', {}, element('strong', {}, 'Siguiente'), ' · ' + queued.agent + ' · ' + queued.responsibility) : null) : null,
+      run.criteria?.length ? element('section', {},
+        element('h3', {}, 'Criterios de verificación'),
+        element('ul', { className: 'criteria' }, run.criteria.map(criterion => element('li', {}, criterion)))) : null,
+      run.error ? text(run.error, 'blocker') : null,
+      run.status === 'awaiting_approval' ? approvalButton(run, onApprove) : null),
+    steps.length ? element('section', { className: 'steps' },
+      element('h2', {}, 'Agentes asignados'),
+      element('ol', { className: 'step-list' }, steps.map((step, index) => stepDetails(step, index + 1, ids, open(step.id))))) : null,
+    changedFiles(run.changes),
+    run.events?.length ? element('section', { className: 'run-activity' }, element('h2', {}, 'Actividad'), eventList(run.events)) : null);
+}
+
+export function createAttachments(attachments = []) {
+  if (!attachments.length) return null;
+  return element('section', { className: 'attachments' },
+    element('h2', {}, 'Archivos de referencia'),
+    element('ul', { className: 'attachment-list' }, attachments.map(file => element('li', {}, file.path))));
+}
+
+export function createComposer(onSubmit) {
+  const files = createFilePicker();
+  const prompt = element('textarea', { id: 'work-request', required: true, rows: 4, maxlength: 16000, placeholder: 'Describe lo que quieres lograr en este proyecto.' });
+  const submit = element('button', { type: 'submit', className: 'button primary' }, 'Preparar plan');
+  const form = element('form', { className: 'compose', submit: event => {
+    event.preventDefault();
+    onSubmit(prompt.value, files.getFiles(), submit, () => { prompt.value = ''; files.clear(); });
+  } }, element('h2', {}, 'Tarea del proyecto'), element('label', { for: prompt.id }, '¿Qué quieres hacer?'), prompt, files.view,
+  element('div', { className: 'form-actions' }, submit));
+  return { form, submit };
+}
+
+export function createMessage(message) {
+  const user = message.role === 'user';
+  return element('article', { className: 'message', 'data-role': message.role },
+    element('h3', {}, (user ? 'Tú' : 'ECC') + (message.at ? ' · ' + formatTime(message.at) : '')),
+    text(message.text));
+}

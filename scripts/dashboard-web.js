@@ -30,6 +30,7 @@ const {
 const { normalizeAgentTools } = require('./lib/agent-tools');
 const { readHooksConfig } = require('./lib/hooks-config');
 const { getClaudeDir } = require('./lib/utils');
+const { createWorkspaceHandler } = require('./dashboard/workspace-http.cjs');
 
 const DEFAULT_HOST = '127.0.0.1';
 
@@ -53,6 +54,10 @@ function parsePort(v) {
 const PORT = parsePort(process.argv[2] || process.env.ECC_DASHBOARD_PORT || '3456');
 const HOST = resolveDashboardHost();
 const ROOT = path.resolve(__dirname, '..');
+const dashboardFonts = new Map([
+  ['/dashboard-fonts/barlow-condensed.woff2', 'barlow-condensed.woff2'],
+  ['/dashboard-fonts/inter.woff2', 'inter.woff2'],
+]);
 
 function parseFrontmatter(c) {
     const m = c.match(/^---\n([\s\S]*?)\n---/);
@@ -191,44 +196,62 @@ function renderHTML(data) {
 
   /* eslint-disable no-useless-escape */
   return `<!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
 <title>ECC Capabilities</title>
 <style>
+  @font-face{
+    font-family:'Barlow Condensed';font-weight:700;font-display:swap;
+    src:url('/dashboard-fonts/barlow-condensed.woff2') format('woff2')
+  }
+  @font-face{
+    font-family:Inter;font-weight:400 700;font-display:swap;
+    src:url('/dashboard-fonts/inter.woff2') format('woff2')
+  }
   :root {
-    --bg: #080a0e; --bg2: #0d0f14; --bg3: #13161e; --bg4: #191d2a;
-    --surface: #101218; --surface-hover: #171a24; --border: #1d2130; --border-light: #272c3e;
-    --text: #dfe2e9; --text2: #80859a; --text3: #4c5168;
-    --accent: #6885e8; --accent-glow: rgba(104,133,232,0.15); --accent-dim: #3d5ab8;
+    color-scheme: dark;
+    --bg: #0d1511; --bg2: #101c16; --bg3: #1c2c23; --bg4: #24372c;
+    --surface: #17251d; --surface-hover: #1e3026; --border: #34493b; --border-light: #556c5b;
+    --text: #f1ebdd; --text2: #c2d2c4; --text3: #a5bbac;
+    --accent: #65c99a; --on-accent: #0d1511; --accent-glow: rgba(101,201,154,0.14);
+    --accent-border: rgba(101,201,154,0.34);
+    --agent: #afb9ff; --agent-glow: rgba(175,185,255,0.14);
+    --hook: #d0b6f7; --hook-glow: rgba(208,182,247,0.14);
     --green: #4acb8a; --green-glow: rgba(74,203,138,0.15);
     --orange: #eca85a; --orange-glow: rgba(236,168,90,0.15);
     --pink: #e26a9e; --pink-glow: rgba(226,106,158,0.15);
     --red: #e86060; --red-glow: rgba(232,96,96,0.15);
     --teal: #4acbbe; --teal-glow: rgba(74,203,190,0.15);
     --radius: 8px; --radius-sm: 5px;
-    --font: -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Segoe UI', Roboto, sans-serif;
+    --font: Inter, system-ui, sans-serif;
+    --heading: 'Barlow Condensed', 'Arial Narrow', 'Liberation Sans Narrow', 'Roboto Condensed', system-ui, sans-serif;
     --mono: 'SF Mono', 'Fira Code', 'JetBrains Mono', 'Cascadia Code', monospace;
     --shadow: 0 1px 2px rgba(0,0,0,0.4);
     --shadow-lg: 0 8px 32px rgba(0,0,0,0.6);
   }
   [data-theme="light"] {
-    --bg: #f4f5f7; --bg2: #ffffff; --bg3: #eaecef; --bg4: #dfe2e6;
-    --surface: #ffffff; --surface-hover: #f4f5f7; --border: #cdd1d9; --border-light: #dde1e8;
-    --text: #181b23; --text2: #585e6e; --text3: #9197a8;
-    --accent: #4560d0; --accent-glow: rgba(69,96,208,0.08); --accent-dim: #2f44a0;
-    --green: #16a34a; --green-glow: rgba(22,163,74,0.08);
-    --orange: #d97706; --orange-glow: rgba(217,119,6,0.08);
-    --pink: #c73877; --pink-glow: rgba(199,56,119,0.08);
+    color-scheme: light;
+    --bg: #f1ebdd; --bg2: #f8f4ea; --bg3: #e8eadd; --bg4: #dce3d6;
+    --surface: #fcf9ef; --surface-hover: #f2f2e6; --border: #bcc8b9; --border-light: #859d8a;
+    --text: #14291d; --text2: #3d5748; --text3: #486051;
+    --accent: #176343; --on-accent: #fcf9ef; --accent-glow: rgba(23,99,67,0.10);
+    --accent-border: rgba(23,99,67,0.37);
+    --agent: #4346a6; --agent-glow: rgba(67,70,166,0.10);
+    --hook: #66428e; --hook-glow: rgba(102,66,142,0.10);
+    --green: #286635; --green-glow: rgba(40,102,53,0.10);
+    --orange: #894507; --orange-glow: rgba(137,69,7,0.10);
+    --pink: #9b2d5b; --pink-glow: rgba(155,45,91,0.10);
     --red: #dc2626; --red-glow: rgba(220,38,38,0.08);
-    --teal: #0d9488; --teal-glow: rgba(13,148,136,0.08);
+    --teal: #206361; --teal-glow: rgba(32,99,97,0.10);
     --shadow: 0 1px 2px rgba(0,0,0,0.04);
     --shadow-lg: 0 8px 32px rgba(0,0,0,0.08);
   }
   *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
-  body{font-family:var(--font);background:var(--bg);color:var(--text);min-height:100vh;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;line-height:1.4}
-  ::selection{background:var(--accent);color:#fff}
+  body{font-family:var(--font);background:radial-gradient(ellipse 48rem 18rem at 15% 0%,var(--accent-glow),transparent),var(--bg);color:var(--text);min-height:100vh;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;line-height:1.4}
+  ::selection{background:var(--accent);color:var(--on-accent)}
+  :is(button,a,input):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   ::-webkit-scrollbar{width:4px;height:4px}
   ::-webkit-scrollbar-track{background:transparent}
   ::-webkit-scrollbar-thumb{background:var(--border);border-radius:2px}
@@ -237,9 +260,10 @@ function renderHTML(data) {
 
   .header{background:color-mix(in srgb,var(--bg2) 85%,transparent);border-bottom:1px solid var(--border);padding:0 28px;display:flex;align-items:center;height:54px;gap:12px;position:sticky;top:0;z-index:100;backdrop-filter:blur(16px)}
   .brand{display:flex;align-items:center;gap:9px;cursor:pointer;user-select:none;flex-shrink:0}
-  .brand .logo{width:26px;height:26px;background:linear-gradient(135deg,var(--accent),var(--pink));border-radius:6px;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:700;color:#fff;transition:transform .15s}
+  .brand .logo{width:32px;height:32px;flex:none;background:var(--accent-glow);border:1px solid var(--accent-border);border-radius:var(--radius-sm);display:grid;place-items:center;color:var(--accent);transition:transform .15s}
+  .brand .logo::before{content:'';width:17px;height:15px;background:linear-gradient(90deg,currentColor 0 2px,transparent 2px 7px,currentColor 7px 9px,transparent 9px 14px,currentColor 14px 16px,transparent 16px);transform:skewX(-24deg)}
   .brand:hover .logo{transform:scale(1.05)}
-  .brand h1{font-size:14px;font-weight:600;letter-spacing:-.01em}
+  .brand h1{font:700 20px/1.1 var(--heading);letter-spacing:.01em}
   .brand .ver{font-size:9px;font-weight:500;color:var(--text3);background:var(--bg3);padding:1px 6px;border-radius:3px;margin-left:2px;letter-spacing:0}
   .header-center{flex:1;min-width:0}
   .header-right{display:flex;align-items:center;gap:6px;flex-shrink:0}
@@ -247,7 +271,7 @@ function renderHTML(data) {
   .search{position:relative;width:260px}
   .search svg{position:absolute;left:10px;top:50%;transform:translateY(-50%);width:14px;height:14px;color:var(--text3);pointer-events:none}
   .search input{width:100%;background:var(--bg3);border:1px solid var(--border);border-radius:6px;padding:6px 10px 6px 30px;color:var(--text);font-size:12.5px;outline:none;transition:all .2s;font-family:var(--font)}
-  .search input:focus{border-color:var(--accent);background:var(--bg2);box-shadow:0 0 0 3px var(--accent-glow)}
+  .search input:focus{outline:2px solid var(--accent);outline-offset:1px;border-color:var(--accent);background:var(--bg2)}
   .search input::placeholder{color:var(--text3)}
   .search .hint{position:absolute;right:8px;top:50%;transform:translateY(-50%);font-size:9px;color:var(--text3);background:var(--bg4);padding:1px 4px;border-radius:3px;pointer-events:none;line-height:1.4}
 
@@ -258,7 +282,7 @@ function renderHTML(data) {
   .suggest .si{display:flex;align-items:center;gap:8px;padding:6px 10px;cursor:pointer;transition:background .1s;font-size:12px;color:var(--text)}
   .suggest .si:hover,.suggest .si.active{background:var(--surface-hover)}
   .suggest .si .ic{width:18px;height:18px;border-radius:4px;display:flex;align-items:center;justify-content:center;font-size:9px;flex-shrink:0}
-  .suggest .si .ic.a{background:var(--accent-glow);color:var(--accent)}
+  .suggest .si .ic.a{background:var(--agent-glow);color:var(--agent)}
   .suggest .si .ic.s{background:var(--green-glow);color:var(--green)}
   .suggest .si .ic.c{background:var(--orange-glow);color:var(--orange)}
   .suggest .si .sn{font-weight:500}
@@ -266,6 +290,8 @@ function renderHTML(data) {
   .suggest .si .stg{font-size:9px;color:var(--text3);background:var(--bg3);padding:0 5px;border-radius:3px}
 
   .icon-btn{width:28px;height:28px;border-radius:6px;border:1px solid var(--border);background:var(--bg3);color:var(--text2);cursor:pointer;display:flex;align-items:center;justify-content:center;transition:all .12s;font-size:13px}
+  .icon-btn::before{content:'';width:12px;height:12px;border:1px solid currentColor;border-radius:50%;background:linear-gradient(90deg,currentColor 50%,transparent 50%)}
+  [data-theme="light"] .icon-btn::before{transform:rotate(180deg)}
   .icon-btn:hover{border-color:var(--border-light);color:var(--text);background:var(--bg4)}
   .icon-btn:active{transform:scale(.93)}
 
@@ -291,16 +317,16 @@ function renderHTML(data) {
   .stat{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:12px 8px;text-align:center;cursor:pointer;transition:all .12s}
   .stat:hover{border-color:var(--border-light);transform:translateY(-1px);box-shadow:var(--shadow)}
   .stat:active{transform:translateY(0)}
-  .stat .num{font-size:20px;font-weight:700;line-height:1.2}
+  .stat .num{font:700 25px/1.2 var(--heading)}
   .stat .lbl{font-size:9px;color:var(--text3);text-transform:uppercase;letter-spacing:.06em;margin-top:1px;font-weight:500}
-  .stat.c0 .num{color:var(--accent)}.stat.c1 .num{color:var(--green)}.stat.c2 .num{color:var(--orange)}
-  .stat.c3 .num{color:var(--pink)}.stat.c4 .num{color:var(--teal)}.stat.c5 .num{color:var(--red)}
+  .stat.c0 .num{color:var(--agent)}.stat.c1 .num{color:var(--green)}.stat.c2 .num{color:var(--orange)}
+  .stat.c3 .num{color:var(--pink)}.stat.c4 .num{color:var(--teal)}.stat.c5 .num{color:var(--hook)}
 
   .panel{display:none;animation:fadeIn .12s ease}
   .panel.active{display:block}
   @keyframes fadeIn{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:translateY(0)}}
 
-  .recent-bar{display:flex;align-items:center;gap:8px;margin-bottom:14px;padding:8px 12px;background:var(--accent-glow);border:1px solid rgba(104,133,232,0.3);border-radius:var(--radius);font-size:12px;flex-wrap:wrap}
+  .recent-bar{display:flex;align-items:center;gap:8px;margin-bottom:14px;padding:8px 12px;background:var(--accent-glow);border:1px solid var(--accent-border);border-radius:var(--radius);font-size:12px;flex-wrap:wrap}
   .recent-bar .rb-lbl{font-weight:600;color:var(--accent);font-size:11px;text-transform:uppercase;letter-spacing:.04em}
   .recent-bar .rb-items{display:flex;gap:4px;flex-wrap:wrap;flex:1}
   .recent-bar .rb-item{font-size:11px;padding:2px 8px;border-radius:4px;background:var(--bg3);cursor:pointer;transition:all .12s;color:var(--text2)}
@@ -320,12 +346,12 @@ function renderHTML(data) {
   .card .top{display:flex;align-items:flex-start;justify-content:space-between;gap:6px}
   .card .top .il{display:flex;align-items:center;gap:6px;min-width:0}
   .card .top .il .ic{width:20px;height:20px;border-radius:4px;display:flex;align-items:center;justify-content:center;font-size:10px;flex-shrink:0}
-  .card .top .il .ic.i0{background:var(--accent-glow);color:var(--accent)}
+  .card .top .il .ic.i0{background:var(--agent-glow);color:var(--agent)}
   .card .top .il .ic.i1{background:var(--green-glow);color:var(--green)}
   .card .top .il .ic.i2{background:var(--orange-glow);color:var(--orange)}
   .card .top .il .ic.i3{background:var(--pink-glow);color:var(--pink)}
   .card .top .il .ic.i4{background:var(--teal-glow);color:var(--teal)}
-  .card .top .il .ic.i5{background:var(--red-glow);color:var(--red)}
+  .card .top .il .ic.i5{background:var(--hook-glow);color:var(--hook)}
   .card .top .il .nm{font-size:12.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .card .top .bd{font-size:9px;font-weight:600;padding:1px 5px;border-radius:3px;text-transform:uppercase;letter-spacing:.03em;flex-shrink:0}
   .card .top .bd.opus{background:var(--pink-glow);color:var(--pink)}
@@ -368,13 +394,13 @@ function renderHTML(data) {
   .ht td{padding:6px 10px;border-bottom:1px solid var(--border);cursor:pointer}
   .ht tr:last-child td{border-bottom:none}
   .ht tr:hover td{background:var(--surface-hover)}
-  .ht .ev{color:var(--accent);font-weight:500;font-size:10.5px}
+  .ht .ev{color:var(--hook);font-weight:500;font-size:10.5px}
   .ht .mt{font-family:var(--mono);font-size:9.5px;background:var(--bg3);padding:1px 4px;border-radius:2px;color:var(--text2)}
 
   .page{max-width:800px;margin:0 auto;padding:24px 28px 60px;animation:fadeIn .15s ease}
   .page .back{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:5px;border:1px solid var(--border);background:var(--bg3);color:var(--text2);cursor:pointer;font-size:11px;transition:all .12s;margin-bottom:16px;font-family:var(--font)}
   .page .back:hover{border-color:var(--border-light);color:var(--text)}
-  .page h2{font-size:20px;font-weight:700;letter-spacing:-.01em;margin-bottom:2px}
+  .page h2{font:700 26px/1.2 var(--heading);margin-bottom:2px}
   .page .sub{font-size:12px;color:var(--text3);margin-bottom:16px}
   .page .sec{margin-top:16px}
   .page .sec h3{font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:.05em;color:var(--text3);margin-bottom:5px}
@@ -382,7 +408,7 @@ function renderHTML(data) {
   .page .sec .tt{display:inline-block;font-size:10px;font-weight:500;padding:2px 7px;border-radius:3px;background:var(--bg3);color:var(--accent);margin:1.5px;font-family:var(--mono)}
   .page .sec pre.pb{background:var(--bg3);padding:10px 12px;border-radius:6px;font-family:var(--font);font-size:12px;line-height:1.5;color:var(--text2);max-height:300px;overflow-y:auto;white-space:pre-wrap}
   .page .copy-btn{display:inline-flex;align-items:center;gap:5px;padding:5px 12px;border-radius:5px;border:1px solid var(--accent);background:var(--accent-glow);color:var(--accent);cursor:pointer;font-size:11.5px;font-weight:500;transition:all .12s;font-family:var(--mono);margin-top:6px}
-  .page .copy-btn:hover{background:var(--accent);color:#fff}
+  .page .copy-btn:hover{background:var(--accent);color:var(--on-accent)}
   .page .copy-btn.done{border-color:var(--green);background:var(--green-glow);color:var(--green)}
 
   .svr-list{margin-top:8px}
@@ -420,15 +446,24 @@ function renderHTML(data) {
     .page{padding:14px 16px 40px}
   }
   @media(max-width:480px){
+    .header{display:grid;grid-template-columns:minmax(0,1fr) auto auto;height:auto;gap:6px 8px;padding-block:8px;position:static}
+    .header-center{display:none}
+    .header-right{display:contents}
+    .header-right .search{grid-area:2/1/3/4;width:100%}
+    .brand{min-width:0}
+    .brand h1{overflow-wrap:anywhere}
+    .nav{top:0}
     .stats{grid-template-columns:repeat(2,1fr)}
-    .search{width:120px}
+  }
+  @media(prefers-reduced-motion:reduce){
+    *,*::before,*::after{animation:none!important;transition:none!important}
   }
 </style>
 </head>
 <body>
 <div class="header">
   <div class="brand" id="brand-link">
-    <div class="logo">E</div>
+    <span class="logo" aria-hidden="true"></span>
     <h1><span id="t-title">ECC Capabilities</span> <span class="ver">v2.0.0-rc.1</span></h1>
   </div>
   <div class="header-center"></div>
@@ -882,14 +917,14 @@ handleRoute();
 
   var style = document.createElement('style');
   style.textContent =
-    '.act-summary-bar{display:flex;gap:12px;align-items:center;padding:10px 0;font-size:13px;color:var(--muted,#888)}' +
+    '.act-summary-bar{display:flex;gap:12px;align-items:center;padding:10px 0;font-size:13px;color:var(--text2)}' +
     '.act-pill{padding:2px 8px;border-radius:10px;font-size:12px;font-weight:600}' +
-    '.act-pill-skill{background:rgba(80,160,255,.15);color:#4a9eff}' +
-    '.act-pill-agent{background:rgba(160,100,255,.15);color:#a066ff}' +
+    '.act-pill-skill{background:var(--green-glow);color:var(--green)}' +
+    '.act-pill-agent{background:var(--agent-glow);color:var(--agent)}' +
     '.act-feed{display:flex;flex-direction:column;gap:2px;font-family:ui-monospace,monospace;font-size:12.5px}' +
     '.act-row{display:grid;grid-template-columns:90px 90px 1fr 90px;gap:10px;padding:5px 8px;border-radius:4px;align-items:center}' +
-    '.act-row.kind-skill{background:rgba(80,160,255,.08)}' +
-    '.act-row.kind-agent{background:rgba(160,100,255,.08)}' +
+    '.act-row.kind-skill{background:var(--green-glow)}' +
+    '.act-row.kind-agent{background:var(--agent-glow)}' +
     '.act-time{opacity:.6}' +
     '.act-tool{font-weight:600}' +
     '.act-summary{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:.85}' +
@@ -997,9 +1032,12 @@ function createDashboardServer({
   loadData = loadDashboardData,
   render = renderHTML,
   reportError = defaultReportError,
+  workspaceDataDir,
+  workspaceRuntime,
 } = {}) {
   const resolvedHost = resolveDashboardHost({ ECC_DASHBOARD_HOST: host });
   const allowedHostnames = buildAllowedHostnames(resolvedHost);
+  const handleWorkspace = createWorkspaceHandler({ dataDir: workspaceDataDir, runtime: workspaceRuntime, reportError });
 
   return http.createServer((req, res) => {
     if (!isAllowedHostHeader(req.headers.host, allowedHostnames)) {
@@ -1014,6 +1052,21 @@ function createDashboardServer({
       url = new URL(req.url, `http://${DEFAULT_HOST}`);
     } catch {
       return sendJson(res, 400, { error: 'Bad request' });
+    }
+
+    if (handleWorkspace(req, res, url.pathname)) return;
+
+    const font = dashboardFonts.get(url.pathname);
+    if (font) {
+      let buffer;
+      try {
+        buffer = fs.readFileSync(path.join(__dirname, 'dashboard', 'fonts', font));
+      } catch (error) {
+        reportDashboardFailure(reportError, '[ECC] Failed to load dashboard font:', error);
+        return sendJson(res, 500, { error: 'Internal server error' });
+      }
+      res.writeHead(200, { 'Content-Type': 'font/woff2', 'Cache-Control': 'no-store' });
+      return res.end(buffer);
     }
 
     if (url.pathname === '/api/activity') {
@@ -1046,6 +1099,7 @@ function createDashboardServer({
       return sendJson(res, 200, data);
     }
 
+    if (url.pathname !== '/catalog') return sendJson(res, 404, { error: 'Not found' });
     let html;
     try {
       html = render(loadData(root));

@@ -990,6 +990,7 @@
         "skills/orch-fix-defect",
         "skills/orch-pipeline",
         "skills/orch-refine-code",
+        "skills/orchestrate-project",
         "skills/plan-orchestrate"
       ],
       "targets": [

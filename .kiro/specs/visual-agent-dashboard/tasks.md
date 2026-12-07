@@ -306,7 +306,8 @@ Refactorización integral de `scripts/dashboard-web.js` y creación de una SPA v
     - _Requisitos: 1.10, 6.1, 6.7, 7.3, 7.4_
 
   - [~] 11.2 Crear `scripts/dashboard/styles.css`
-    - Variables CSS para tokens de color: `--color-agents: #4F46E5`, `--color-skills: #059669`, `--color-hooks: #7C3AED`, `--color-commands: #D97706`
+    - Aplicar la identidad visual de la sección «Identidad visual» de `design.md` a ambos temas, a la tipografía y al motivo decorativo de la cabecera.
+    - Definir tokens por categoría para cada tema. Usar índigo, esmeralda, violeta y ámbar para agentes, skills, hooks y comandos, respectivamente, con variantes legibles sobre sus fondos.
     - Implementar Tema_Oscuro y Tema_Claro con `@media (prefers-color-scheme: dark)` y selector `.theme-dark`/`.theme-light`
     - Cumplir ratio de contraste ≥4.5:1 para texto normal y ≥3:1 para texto grande (ambos temas — Requisito 6.5)
     - Indicador de foco visible con contraste ≥3:1 para navegación por teclado (Requisito 6.3)

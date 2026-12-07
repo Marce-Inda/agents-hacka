@@ -2,14 +2,29 @@
 
 ## Visión General
 
-El Visual Agent Dashboard es una refactorización integral del servidor `scripts/dashboard-web.js` existente (~1108 líneas). El sistema actual embebe HTML, CSS y JavaScript en un template string gigante dentro del servidor Node.js. El objetivo es separar responsabilidades, rediseñar la interfaz hacia un tablero tipo Trello y añadir funcionalidades clave: sistema de recomendaciones client-side, sección "Cómo usarlo", accesibilidad WCAG 2.2 AA, soporte completo de español y rendimiento Lighthouse ≥85/≥90.
+La pantalla inicial del panel web es el espacio de proyectos. Desde ahí se
+puede empezar desde cero o incorporar un repositorio, retomar conversaciones
+y adjuntar documentación. La vista de trabajo muestra el objetivo, los
+criterios de aceptación, los agentes asignados y sus resultados en orden.
+El panel izquierdo contiene proyectos e historial y el derecho contiene el
+chat. El catálogo general sigue disponible en `/catalog`.
 
-**Principios de diseño:**
-- El servidor Node.js se limita a HTTP + serving de estáticos + APIs ligeras
-- La SPA vanilla JS carga datos desde `catalog.json` estático, generado en build-time
-- Sin dependencias de frameworks de frontend ni TypeScript — solo JS/CSS/HTML nativos
-- Los módulos de `scripts/lib/` existentes no se modifican
-- Las medidas de seguridad existentes (Loopback_Guard, enmascarado de env vars) se preservan íntegramente
+El orquestador ejecuta la exploración y la planificación en modo de solo
+lectura antes de mostrar la aprobación. El progreso del centro se calcula
+con los hitos completados del plan. La implementación requiere una comprobación
+exitosa observada en los eventos del ejecutor antes de sumar ese hito.
+
+El navegador carga la interfaz estática desde `scripts/dashboard/` y consulta
+`/api/workspace` para recuperar proyectos, conversaciones y eventos. El
+servidor local conserva las conversaciones y sus adjuntos, y despacha los hitos
+a Codex CLI. El panel de trabajo y el catálogo tienen rutas separadas. Los
+diagramas y requisitos que siguen describen la propuesta anterior del catálogo.
+
+### Identidad visual
+
+El tablero adopta una estética inspirada en Zoro de *One Piece*. En modo oscuro, el fondo es negro verdoso (`#0D1511`), las tarjetas son verde bosque (`#17251D`), el texto es marfil (`#F1EBDD`) y el jade (`#65C99A`) destaca las acciones y la selección. En modo claro, el fondo es marfil (`#F1EBDD`), las tarjetas son crema (`#FCF9EF`), el texto es verde oscuro (`#14291D`) y las acciones usan `#176343`. Las etiquetas conservan el índigo para agentes, el esmeralda para skills, el violeta para hooks y el ámbar para comandos. Cada tema usa variantes con contraste suficiente para el texto de las etiquetas.
+
+Los encabezados usan Barlow Condensed y el resto de la interfaz usa Inter. Los subconjuntos latinos se sirven desde `scripts/dashboard/fonts/` y usan fuentes del sistema para los demás caracteres. La marca incluye tres trazos diagonales dibujados con CSS y ocultos para lectores de pantalla. Las tarjetas conservan sus etiquetas de texto para identificar cada categoría. Los controles tienen un indicador de foco visible y las transiciones se desactivan si el sistema solicita movimiento reducido.
 
 ---
 

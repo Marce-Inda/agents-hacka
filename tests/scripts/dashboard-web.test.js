@@ -58,6 +58,48 @@ test('renderHTML emits executable scripts without syntax errors', () => {
   for (const script of scripts) new vm.Script(script[1]);
 });
 
+test('dashboard theme keeps small text and selected text readable in both modes', () => {
+  const { renderHTML } = require(SCRIPT);
+  const html = renderHTML({ agents: [], skills: [], commands: [], rules: [], mcps: [], hooks: [] });
+  const readColors = selector => Object.fromEntries(
+    [...html.split(selector)[1].split('}')[0].matchAll(/--([\w-]+): (#[0-9a-f]{6})/gi)]
+      .map(([, name, color]) => [name, color])
+  );
+  const luminance = color => color.slice(1).match(/../g).reduce((total, hex, index) => {
+    const channel = parseInt(hex, 16) / 255;
+    const linear = channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+    return total + linear * [0.2126, 0.7152, 0.0722][index];
+  }, 0);
+  const dark = readColors(':root {');
+  const light = { ...dark, ...readColors('[data-theme="light"] {') };
+  for (const [mode, colors] of Object.entries({ dark, light })) {
+    for (const [foreground, background] of [
+      ['text', 'surface'], ['text2', 'surface'], ['text3', 'bg4'],
+      ['accent', 'surface-hover'], ['on-accent', 'accent'],
+    ]) {
+      assert.ok(colors[foreground] && colors[background], `${mode}: ${foreground} on ${background} is defined`);
+      const values = [luminance(colors[foreground]), luminance(colors[background])];
+      const ratio = (Math.max(...values) + 0.05) / (Math.min(...values) + 0.05);
+      assert.ok(ratio >= 4.5, `${mode}: ${foreground} on ${background} is ${ratio.toFixed(2)}:1`);
+    }
+  }
+});
+
+asyncTest('dashboard serves both typefaces locally as WOFF2', async () => {
+  await withDashboardServer(async port => {
+    const page = await requestDashboard(port);
+    for (const filename of ['barlow-condensed.woff2', 'inter.woff2']) {
+      const fontPath = '/dashboard-fonts/' + filename;
+      assert.ok(page.body.includes(fontPath));
+      const response = await fetch('http://127.0.0.1:' + port + fontPath);
+      assert.strictEqual(response.status, 200);
+      assert.strictEqual(response.headers.get('content-type'), 'font/woff2');
+      const font = Buffer.from(await response.arrayBuffer());
+      assert.strictEqual(font.toString('ascii', 0, 4), 'wOF2');
+    }
+  });
+});
+
 asyncTest('served activity UI shows HTTP failures as errors and preserves healthy empty and populated feeds', async () => {
   const dir = createTempDir('ecc-activity-response-');
   const savedDataHome = process.env.ECC_AGENT_DATA_HOME;
@@ -220,7 +262,7 @@ function requestDashboard(port, options = {}) {
       host: '127.0.0.1',
       port,
       method: options.method || 'GET',
-      path: options.path || '/',
+      path: options.path || '/catalog',
       headers: options.headers || {},
       setHost: options.setHost !== false,
     }, (response) => {

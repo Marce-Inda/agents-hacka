@@ -1,6 +1,6 @@
 # Curation
 
-pi/core includes 132 of 311 skills and 24 of 97 commands from the root of ECC.
+pi/core includes 132 of 312 skills and 24 of 97 commands from the root of ECC.
 Everything excluded is listed here with its reason.
 
 ## Rules
@@ -134,6 +134,7 @@ Exclude anything that:
 | `orch-fix-defect` | Claude-Code-only orch-* orchestration |
 | `orch-pipeline` | Claude-Code-only orch-* orchestration |
 | `orch-refine-code` | Claude-Code-only orch-* orchestration |
+| `orchestrate-project` | multi-agent project coordination depends on the full ECC orchestration workflows and agent roster |
 | `plan-canvas` | Claude-Code-only plan canvas server |
 | `plan-orchestrate` | ECC orchestration prompt generator over the full catalog |
 | `plankton-code-quality` | Claude-Code-only write-time hooks |

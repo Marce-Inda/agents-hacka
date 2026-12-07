@@ -84,7 +84,7 @@ El servidor sigue siendo exclusivamente loopback (`127.0.0.1:3456`) sin autentic
 
 2. WHEN el Dashboard es cargado en un viewport de ancho < 1024px, THE SPA SHALL renderizar el Board_View como un layout de una sola columna con Tarjetas apiladas verticalmente, manteniendo la información visible sin scroll horizontal.
 
-3. THE SPA SHALL renderizar cada Tarjeta con los siguientes elementos visibles sin expandir: nombre del ítem, descripción corta (máximo 120 caracteres con truncado elíptico), badge de categoría con color por tipo (Agentes: #4F46E5 índigo, Skills: #059669 esmeralda, Hooks: #7C3AED violeta, Comandos: #D97706 ámbar), e indicador de idiomas disponibles cuando aplique.
+3. THE SPA SHALL renderizar cada Tarjeta con los siguientes elementos visibles sin expandir: nombre del ítem, descripción corta (máximo 120 caracteres con truncado elíptico), etiqueta de categoría con texto y color por tipo (agentes en índigo, skills en esmeralda, hooks en violeta y comandos en ámbar, con variantes según el tema), e indicador de idiomas disponibles cuando aplique.
 
 4. WHEN el usuario hace clic en una Tarjeta, THE SPA SHALL navegar a la Vista_de_Detalle del ítem correspondiente actualizando el Hash_Routing.
 

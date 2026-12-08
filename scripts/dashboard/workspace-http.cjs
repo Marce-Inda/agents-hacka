@@ -26,6 +26,10 @@ const ASSETS = new Map([
   ['/workspace-assets/styles.css', ['styles.css', 'text/css; charset=utf-8']],
   ['/workspace-assets/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/workspace-assets/workspace-ui.js', ['workspace-ui.js', 'text/javascript; charset=utf-8']],
+  ['/workspace-assets/jade-slash.webp', ['art/jade-slash.webp', 'image/webp']],
+  ['/workspace-assets/katana-desenfundada.webp', ['art/katana-desenfundada.webp', 'image/webp']],
+  ['/workspace-assets/katana-en-vaina.webp', ['art/katana-en-vaina.webp', 'image/webp']],
+  ['/workspace-assets/guarda-katana.webp', ['art/guarda-katana.webp', 'image/webp']],
 ]);
 const SECURITY_HEADERS = {
   'Cache-Control': 'no-store',

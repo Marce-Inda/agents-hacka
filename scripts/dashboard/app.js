@@ -149,8 +149,9 @@ function updateSession() {
   title.textContent = current.title;
   const runVersion = JSON.stringify(current.run);
   if (previous?.runVersion !== runVersion) {
-    const reopened = previous?.runId === current.run?.id;
-    const opened = new Set(reopened ? [...run.querySelectorAll('details[open]')].map(item => item.dataset.stepId) : []);
+    const sameRun = Boolean(current.run && previous?.runId === current.run.id);
+    const verified = sameRun && current.run.progress?.completed > previous.completed;
+    const opened = new Set(sameRun ? [...run.querySelectorAll('details[open]')].map(item => item.dataset.stepId) : []);
     const active = current.run?.steps?.find(step => step.status === 'running');
     const planner = current.run?.steps?.find(step => step.agent === 'planner');
     if (active && active.id !== previous?.activeId && memory.stepPreferences.get(active.id) !== false) opened.add(active.id);
@@ -158,7 +159,7 @@ function updateSession() {
     const blocked = current.run?.steps?.find(step => step.status === 'blocked');
     if (blocked && memory.stepPreferences.get(blocked.id) !== false) opened.add(blocked.id);
     const focus = run.contains(document.activeElement) && document.activeElement.closest('[data-step-id]')?.dataset.stepId;
-    run.replaceChildren(...[createRunView(current.run, opened, approveRun)].filter(Boolean));
+    run.replaceChildren(...[createRunView(current.run, opened, approveRun, verified)].filter(Boolean));
     if (focus) [...run.querySelectorAll('[data-step-id]')].find(item => item.dataset.stepId === focus)?.querySelector('summary')?.focus();
   }
   const attachmentVersion = JSON.stringify(current.attachments);
@@ -169,6 +170,7 @@ function updateSession() {
   if (previous?.historyVersion !== historyVersion) renderPreviousRuns(current.previousRuns ?? [], history);
   compose.submit.disabled = memory.pendingAction || running(current) || chatBusy(current);
   memory.savedSnapshot = { runVersion, attachmentVersion, historyVersion, runId: current.run?.id,
+    completed: current.run?.progress?.completed ?? 0,
     activeId: current.run?.steps?.find(step => step.status === 'running')?.id };
   renderChat();
 }
@@ -218,7 +220,8 @@ function showSetup(mode) {
   ui.main.replaceChildren(createSetup(mode, saved, {
     onCreate: (form, submit) => createProject(mode, form, submit), onHome: showHome, onResume: resumeProject,
   }));
-  ui.main.querySelector('#project-name')?.focus();
+  window.scrollTo(0, 0);
+  ui.main.querySelector('#project-name')?.focus({ preventScroll: true });
   renderPanels();
 }
 
@@ -238,7 +241,8 @@ async function openConversation(id) {
     if (marker !== memory.selection) return;
     rememberConversation(id);
     updateConversation(conversation, project);
-    ui.main.focus();
+    window.scrollTo(0, 0);
+    ui.main.focus({ preventScroll: true });
   } catch (error) {
     if (marker !== memory.selection) return;
     showHome();

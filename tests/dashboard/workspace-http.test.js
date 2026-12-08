@@ -46,6 +46,12 @@ test('serves the workspace and persists a project, plan, approval and chat', asy
   assert.equal(head.status, 200);
   assert.equal(await head.text(), '');
   assert.match((await request('/workspace-assets/app.js')).headers.get('content-type'), /javascript/);
+  for (const asset of ['jade-slash.webp', 'katana-desenfundada.webp', 'katana-en-vaina.webp', 'guarda-katana.webp']) {
+    const illustration = await request('/workspace-assets/' + asset);
+    assert.equal(illustration.status, 200, asset);
+    assert.equal(illustration.headers.get('content-type'), 'image/webp', asset);
+    assert.equal(Buffer.from(await illustration.arrayBuffer()).toString('ascii', 8, 12), 'WEBP', asset);
+  }
   assert.equal((await request('/workspace-assets/private.js')).status, 404);
   assert.match(await (await request('/catalog')).text(), /ECC Capabilities/);
   assert.equal((await request('/api/workspace/unknown')).status, 404);

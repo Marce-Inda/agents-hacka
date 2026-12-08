@@ -8,6 +8,8 @@ const eventLabels = Object.freeze({
   approved: 'Aprobación', blocked: 'Bloqueo', command: 'Comando', file: 'Archivos',
   runtime: 'Ejecución', started: 'Inicio', test: 'Prueba', verified: 'Verificación',
 });
+const stepMarkers = Object.freeze({ completed: '✓', running: '›', queued: '·', blocked: '!' });
+const projectArt = Object.freeze({ greenfield: 'katana-desenfundada.webp', existing: 'katana-en-vaina.webp' });
 
 export function element(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
@@ -26,14 +28,21 @@ const button = (label, click, className = 'button') => element('button', { type:
 const text = (content, className) => element('p', { className }, content);
 const status = value => element('span', { className: 'status', 'data-status': value }, statusLabels[value] ?? value);
 
+function projectIllustration(mode, className) {
+  return element('img', {
+    className, src: '/workspace-assets/' + projectArt[mode],
+    alt: '', width: 480, height: 160, decoding: 'async',
+  });
+}
+
 function projectChoices(onChoose) {
   const choices = [
-    ['greenfield', '+', 'Empezar desde cero', 'Describe lo que quieres construir y reúne tus ideas o documentación.'],
-    ['existing', '↗', 'Proyecto existente', 'Abre una carpeta de código y define qué quieres agregar, corregir o cambiar.'],
+    ['greenfield', 'Empezar desde cero', 'Describe lo que quieres construir y reúne tus ideas o documentación.'],
+    ['existing', 'Proyecto existente', 'Abre una carpeta de código y define qué quieres agregar, corregir o cambiar.'],
   ];
-  return element('div', { className: 'choices' }, choices.map(([mode, icon, title, description]) =>
+  return element('div', { className: 'choices' }, choices.map(([mode, title, description]) =>
     element('button', { type: 'button', className: 'choice', click: () => onChoose(mode) },
-      element('span', { className: 'choice-mark', 'aria-hidden': 'true' }, icon),
+      projectIllustration(mode, 'choice-art'),
       element('span', { className: 'choice-title' }, title), element('span', { className: 'choice-arrow', 'aria-hidden': 'true' }, '→'),
       element('small', {}, description))));
 }
@@ -47,8 +56,14 @@ function resumeProjects(projects, onResume) {
 
 export function createLanding(projects, onChoose, onResume) {
   return element('section', { className: 'landing', 'aria-labelledby': 'landing-title' },
-    element('h1', { id: 'landing-title' }, '¿En qué vamos a trabajar?'),
-    text('Selecciona un punto de partida. Revisa quién hará cada tarea y sigue el avance desde el mismo lugar.', 'lead'),
+    element('div', { className: 'landing-intro' },
+      element('div', { className: 'landing-copy' },
+        element('h1', { id: 'landing-title' }, '¿En qué vamos a trabajar?'),
+        text('Selecciona un punto de partida. Revisa quién hará cada tarea y sigue el avance desde el mismo lugar.', 'lead')),
+      element('img', {
+        className: 'landing-art', src: '/workspace-assets/jade-slash.webp',
+        alt: '', width: 896, height: 896, decoding: 'async',
+      })),
     projectChoices(onChoose),
     resumeProjects(projects, onResume));
 }
@@ -122,10 +137,17 @@ export function createSetup(mode, projects, handlers) {
     element('label', { for: target.id }, 'Ruta absoluta de la carpeta local'), target,
     element('p', { className: 'field-note', id: 'target-help' }, 'Indica la ruta para trabajar sobre esa carpeta. Si adjuntas una carpeta y dejas la ruta vacía, se trabajará sobre una copia.')) : null,
   element('div', { className: 'field' }, element('label', { for: request.id }, '¿Qué quieres hacer?'), request),
-  files.view, element('div', { className: 'form-actions' }, submitButton));
-  return element('section', { className: 'setup' }, button('← Inicio', handlers.onHome, 'button back'),
-    element('h1', {}, existing ? 'Abrir un proyecto existente' : 'Empezar desde cero'),
-    text(existing ? 'Usa una carpeta local o importa una copia del proyecto.' : 'Agrega una idea y, si tienes material de referencia, adjúntalo.', 'lead'),
+  element('fieldset', { className: 'setup-files' },
+    element('legend', {}, existing ? 'Archivos y carpetas' : 'Documentación de referencia'),
+    files.view),
+  element('div', { className: 'form-actions' }, submitButton));
+  return element('section', { className: 'setup', 'aria-labelledby': 'setup-title' },
+    button('← Inicio', handlers.onHome, 'button back'),
+    element('header', { className: 'setup-header' },
+      element('div', {},
+        element('h1', { id: 'setup-title' }, existing ? 'Abrir un proyecto existente' : 'Empezar desde cero'),
+        text(existing ? 'Usa una carpeta local o importa una copia del proyecto.' : 'Agrega una idea y, si tienes material de referencia, adjúntalo.', 'lead')),
+      projectIllustration(mode, 'setup-art')),
     form, resumeProjects(projects, handlers.onResume));
 }
 
@@ -136,7 +158,7 @@ function eventList(events) {
     event.text || event.kind)));
 }
 
-function progressView(progress) {
+function progressView(progress, verified = false) {
   const total = Number(progress?.total) || 0;
   if (!total) return null;
   const completed = Math.max(0, Math.min(total, Number(progress.completed) || 0));
@@ -144,7 +166,8 @@ function progressView(progress) {
   return element('div', {},
     element('div', { className: 'progress-label' },
       element('span', {}, completed + ' de ' + total + ' hitos verificados'), element('strong', {}, percent + ' %')),
-    element('progress', { value: percent, max: 100, 'aria-label': 'Avance de hitos verificados' }));
+    element('div', { className: verified ? 'progress-track milestone-verified' : 'progress-track' },
+      element('progress', { value: percent, max: 100, 'aria-label': 'Avance de hitos verificados' })));
 }
 
 function dependencyNames(step, ids) {
@@ -152,16 +175,18 @@ function dependencyNames(step, ids) {
   return step.dependsOn ? [ids.get(step.dependsOn) || step.dependsOn] : [];
 }
 
-function stepDetails(step, number, ids, open) {
+function stepDetails(step, ids, open, current) {
   const deps = dependencyNames(step, ids);
   const events = step.events ?? [];
   const timing = [step.startedAt && 'Inicio ' + formatTime(step.startedAt),
     step.finishedAt && 'Fin ' + formatTime(step.finishedAt)].filter(Boolean).join(' · ');
-  return element('li', { className: 'step-card', 'data-status': step.status },
+  return element('li', {
+    className: 'step-card', 'data-status': step.status, 'aria-current': current ? 'step' : null,
+  },
+    element('span', { className: 'step-marker', 'aria-hidden': 'true' }, stepMarkers[step.status] ?? '·'),
     element('details', { 'data-step-id': step.id, open },
       element('summary', {},
-        element('div', { className: 'step-heading' }, element('span', { className: 'step-index' }, String(number).padStart(2, '0')),
-          element('h3', {}, step.agent), status(step.status)),
+        element('div', { className: 'step-heading' }, element('h3', {}, step.agent), status(step.status)),
         text(step.responsibility, 'step-responsibility')),
       element('div', { className: 'step-body' },
         deps.length ? text('Depende de ' + deps.join(', '), 'step-deps') : null,
@@ -187,7 +212,7 @@ function changedFiles(changes) {
       text('No se detectaron cambios en los archivos comprobados.', 'small-text'));
 }
 
-export function createRunView(run, openSteps, onApprove) {
+export function createRunView(run, openSteps, onApprove, verified = false) {
   if (!run) return null;
   const steps = run.steps ?? [];
   const ids = new Map(steps.map(step => [step.id, step.agent]));
@@ -196,10 +221,17 @@ export function createRunView(run, openSteps, onApprove) {
   const open = id => openSteps === null ? steps.some(step => step.id === id && ['running', 'blocked'].includes(step.status)) : openSteps.has(id);
   return element('section', { className: 'run-view session', 'aria-label': 'Plan y seguimiento' },
     element('section', { className: 'overview' },
-      element('div', { className: 'section-heading' }, element('h2', {}, 'Plan de trabajo'), status(run.status)),
+      element('div', { className: 'section-heading overview-heading' },
+        element('div', { className: 'overview-title' },
+          element('img', {
+            className: 'plan-art', src: '/workspace-assets/guarda-katana.webp',
+            alt: '', width: 224, height: 224, decoding: 'async',
+          }),
+          element('h2', {}, 'Plan de trabajo')),
+        status(run.status)),
       run.summary ? text(run.summary) : null,
       run.workflow ? text('Flujo · ' + run.workflow, 'small-text') : null,
-      progressView(run.progress),
+      progressView(run.progress, verified),
       active || queued ? element('div', { className: 'phase-summary' },
         active ? element('p', {}, element('strong', {}, 'Ahora'), ' · ' + active.agent + ' · ' + active.responsibility) : null,
         queued ? element('p', {}, element('strong', {}, 'Siguiente'), ' · ' + queued.agent + ' · ' + queued.responsibility) : null) : null,
@@ -210,7 +242,8 @@ export function createRunView(run, openSteps, onApprove) {
       run.status === 'awaiting_approval' ? approvalButton(run, onApprove) : null),
     steps.length ? element('section', { className: 'steps' },
       element('h2', {}, 'Agentes asignados'),
-      element('ol', { className: 'step-list' }, steps.map((step, index) => stepDetails(step, index + 1, ids, open(step.id))))) : null,
+      element('ol', { className: 'step-list', role: 'list' },
+        steps.map(step => stepDetails(step, ids, open(step.id), step === active)))) : null,
     changedFiles(run.changes),
     run.events?.length ? element('section', { className: 'run-activity' }, element('h2', {}, 'Actividad'), eventList(run.events)) : null);
 }

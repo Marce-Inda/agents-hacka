@@ -147,6 +147,7 @@
     "scripts/release-video-suite.js",
     "scripts/dashboard-web.js",
     "scripts/dashboard/fonts/",
+    "scripts/dashboard/art/",
     "scripts/dashboard/index.html",
     "scripts/dashboard/styles.css",
     "scripts/dashboard/app.js",

@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { execFileSync, spawnSync } = require('node:child_process');
 
 const { createStore, activeJob, processIdentity } = require('../../scripts/dashboard/workspace-store.cjs');
 
@@ -48,6 +49,113 @@ test('persists projects, chat history and current work across store instances', 
   assert.throws(() => resumed.getConversation('missing'), status(404));
   assert.throws(() => resumed.createConversation('missing', {}), status(404));
   assert.throws(() => resumed.saveConversation({ ...next, projectId: 'other' }), status(400));
+});
+
+test('rebuilds a bounded project checkpoint in a new chat after reopening the store', t => {
+  const { dataDir, store } = fixture(t);
+  const { project, conversation } = store.createProject({ name: 'Hackatón', mode: 'greenfield' });
+  store.saveProjectBrief(project.id, {
+    objective: 'Coordinar voluntarios', deadline: '2026-12-10', demo: 'Asignar un turno',
+    decisions: ['Mantener SQLite'], mustHave: ['Turnos'], niceToHave: ['Exportar CSV'],
+  });
+  store.saveConversation({
+    ...conversation,
+    run: {
+      id: 'run-demo', status: 'blocked', summary: 'Crear turnos', error: 'Se interrumpió la edición',
+      startedAt: '2026-12-09T09:30:00Z', finishedAt: '2026-12-09T10:00:00Z',
+      steps: [
+        { id: '1', agent: 'planner', status: 'completed', result: 'Plan verificado' },
+        { id: '2', agent: 'tdd-guide', status: 'blocked', responsibility: 'Crear formulario' },
+        { id: '3', agent: 'code-reviewer', status: 'queued' },
+      ],
+      changes: { complete: true, total: 1, files: [{ path: 'src/form.js', kind: 'modified' }] },
+    },
+  });
+  const reopened = createStore({ dataDir });
+  reopened.createConversation(project.id);
+  const { brief, checkpoint, canImport } = reopened.getProject(project.id).continuity;
+  assert.equal(brief.objective, 'Coordinar voluntarios');
+  assert.deepEqual(brief.mustHave, ['Turnos']);
+  assert.equal(checkpoint.conversationId, conversation.id);
+  assert.equal(checkpoint.steps[0].result, 'Plan verificado');
+  assert.equal(checkpoint.next.agent, 'tdd-guide');
+  assert.deepEqual(checkpoint.partial.files, [{ path: 'src/form.js', kind: 'modified' }]);
+  assert.equal(canImport, false);
+  assert.equal(reopened.listProjects()[0].resumeConversationId, conversation.id);
+  assert.equal(Object.hasOwn(reopened.listProjects()[0], 'continuity'), false);
+  const resumed = reopened.createConversation(project.id);
+  reopened.saveConversation({
+    ...resumed, run: { id: 'second-run', status: 'planning', startedAt: '2026-12-09T11:00:00Z', steps: [] },
+  });
+  const next = reopened.getProject(project.id).continuity.checkpoint;
+  assert.equal(next.conversationId, resumed.id);
+  assert.deepEqual(next.recentVerified, [{
+    agent: 'planner', result: 'Plan verificado', responsibility: '', runId: 'run-demo',
+    conversationId: conversation.id,
+  }]);
+});
+
+test('exports a restricted snapshot and imports it as evidence without creating runnable work', t => {
+  const { store } = fixture(t);
+  const source = store.createProject({ name: 'Principal', mode: 'greenfield', files: [upload('test.md', 'private attachment')] });
+  const destination = store.createProject({ name: 'Otro equipo', mode: 'greenfield' });
+  const secret = 'nvapi-ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  store.saveProjectBrief(source.project.id, {
+    objective: 'Demo funcional', decisions: ['OPENROUTER_API_KEY=' + secret], mustHave: ['Verifica GET /api/reports'],
+  });
+  store.saveConversation({
+    ...source.conversation,
+    messages: [{ role: 'user', text: 'private chat' }],
+    run: {
+      id: 'run-from-other-machine', status: 'running', summary: 'Abrió ' + source.project.target,
+      context: { absolutePath: source.project.target, privateData: 'run secret details' },
+      writeBaseline: { files: [['.env', 'private fingerprint']] },
+      steps: [{ id: 'editing', agent: 'tdd-guide', status: 'running', result: 'token=' + secret }],
+    },
+  });
+  const portable = store.exportProjectContinuity(source.project.id);
+  assert.equal(portable.version, 1);
+  const serialized = JSON.stringify(portable);
+  for (const value of [source.project.target, secret, 'private attachment', 'private chat', 'run secret details', 'private fingerprint']) {
+    assert.equal(serialized.includes(value), false, value);
+  }
+  const loaded = store.importProjectContinuity(destination.project.id, JSON.parse(serialized));
+  assert.equal(loaded.continuity.brief.objective, 'Demo funcional');
+  assert.deepEqual(loaded.continuity.brief.mustHave, ['Verifica GET /api/reports']);
+  assert.equal(loaded.continuity.checkpoint.imported, true);
+  assert.equal(loaded.continuity.checkpoint.conversationId, null);
+  assert.equal(loaded.continuity.checkpoint.runId, null);
+  assert.equal(loaded.continuity.checkpoint.status, 'blocked');
+  assert.equal(store.getConversation(destination.conversation.id).run, null);
+  assert.throws(() => store.importProjectContinuity(destination.project.id, portable), status(409));
+  assert.throws(() => store.importProjectContinuity(source.project.id, portable), status(409));
+});
+
+test('rejects corrupt project brief input and unsupported backup versions atomically', t => {
+  const { store } = fixture(t);
+  const { project } = store.createProject({ name: 'Prueba', mode: 'greenfield' });
+  assert.throws(() => store.saveProjectBrief(project.id, { deadline: '2026-02-31' }), status(400));
+  assert.throws(() => store.saveProjectBrief(project.id, { decisions: 'incorrecto' }), status(400));
+  assert.throws(() => store.importProjectContinuity(project.id, { version: 9 }), status(400));
+  assert.equal(store.getProject(project.id).continuity.canImport, true);
+});
+
+test('exports sanitized repository identity and preserves it across environments', {
+  skip: spawnSync('git', ['--version'], { stdio: 'ignore' }).status !== 0,
+}, t => {
+  const { store } = fixture(t);
+  const { project } = store.createProject({ name: 'Entrega', mode: 'greenfield' });
+  const git = (...args) => execFileSync('git', ['-C', project.target, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  git('init', '-b', 'demo');
+  git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-m', 'Inicio');
+  const commit = git('rev-parse', 'HEAD');
+  const snapshot = store.exportProjectContinuity(project.id);
+  assert.deepEqual(snapshot.repository, { commit, branch: 'demo' });
+  const { project: restored } = store.createProject({ name: 'Copia', mode: 'greenfield' });
+  store.importProjectContinuity(restored.id, snapshot);
+  assert.deepEqual(store.exportProjectContinuity(restored.id).repository, snapshot.repository);
+  git('checkout', '-b', 'secret/nvapi-ABCDEFGHIJKLMNOPQRSTUVWXYZ');
+  assert.deepEqual(store.exportProjectContinuity(project.id).repository, { commit });
 });
 
 test('attaches files to new work without writing them to the project and replaces path references immutably', t => {

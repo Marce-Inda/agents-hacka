@@ -153,6 +153,8 @@
     "scripts/dashboard/app.js",
     "scripts/dashboard/workspace-ui.js",
     "scripts/dashboard/*.cjs",
+    "scripts/dashboard/nvidia-litellm.yaml",
+    "scripts/dashboard/openrouter-litellm.yaml",
     "scripts/skills-health.js",
     "scripts/hooks/",
     "scripts/install-apply.js",

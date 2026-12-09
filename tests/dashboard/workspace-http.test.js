@@ -69,9 +69,12 @@ test('serves the workspace and persists a project, plan, approval and chat', asy
   assert.equal(created.status, 201);
   const { project, conversation } = await created.json();
   const route = '/api/workspace/conversations/' + conversation.id;
+  const projectRoute = '/api/workspace/projects/' + project.id;
   assert.equal((await (await request('/api/workspace')).json()).projects[0].id, project.id);
   assert.ok(JSON.stringify(conversation).includes('brief.md'));
   assert.ok(!JSON.stringify(conversation).includes('absolutePath'));
+  assert.equal((await post(projectRoute + '/brief', { objective: 'Entregar una agenda demostrable',
+    demo: 'Crear un evento', decisions: ['Usar SQLite'], mustHave: ['Crear evento'] })).status, 200);
 
   const waitForIdle = async () => {
     for (let attempt = 0; attempt < 60; attempt++) {
@@ -88,12 +91,23 @@ test('serves the workspace and persists a project, plan, approval and chat', asy
   assert.equal((await post(route + '/approve', { runId: planned.run.id })).status, 202);
   const finished = await waitForIdle();
   assert.equal(finished.run.progress.percent, 100);
+  assert.equal((await post(route + '/resume', { runId: planned.run.id })).status, 409);
   assert.deepEqual(finished.run.changes.files, [{ path: 'report.cjs', kind: 'added' }]);
   assert.equal(calls.length, 4);
   assert.ok(finished.run.steps[0].events.some(event => event.kind === 'test'));
   assert.equal((await post(route + '/messages', { kind: 'chat', text: '¿Qué cambió?' })).status, 202);
   assert.equal((await waitForIdle()).messages.at(-1).text, 'Respuesta de contexto.');
-  const secondConversation = await post('/api/workspace/projects/' + project.id + '/conversations', { title: 'Seguimiento' });
+  const secondConversation = await post(projectRoute + '/conversations', { title: 'Seguimiento' });
   assert.equal(secondConversation.status, 201);
-  assert.equal((await secondConversation.json()).conversation.title, 'Seguimiento');
+  const next = (await secondConversation.json()).conversation;
+  assert.equal(next.title, 'Seguimiento');
+  const reopened = await (await request('/api/workspace/conversations/' + next.id)).json();
+  assert.equal(reopened.project.continuity.brief.objective, 'Entregar una agenda demostrable');
+  assert.equal(reopened.project.continuity.checkpoint.status, 'completed');
+  const replica = await (await post('/api/workspace/projects', { name: 'Copia', mode: 'greenfield' })).json();
+  const backup = await (await request(projectRoute + '/export')).json();
+  assert.equal(backup.version, 1);
+  assert.ok(!JSON.stringify(backup).includes(dataDir));
+  assert.equal((await post('/api/workspace/projects/' + replica.project.id + '/import', backup)).status, 200);
+  assert.equal((await post(projectRoute + '/import', backup)).status, 409);
 });

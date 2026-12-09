@@ -436,7 +436,7 @@ details[open]>.history-summary::before { content: "▾"; }
 }
 .back { margin-bottom: 1.15rem; }
 .setup form { margin-top: 1.35rem; }
-.form-card,.overview,.compose,.attachments,.run-activity {
+.form-card,.overview,.compose,.attachments,.run-activity,.project-continuity,.continuity-resume {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: .8rem;
@@ -467,7 +467,7 @@ details[open]>.history-summary::before { content: "▾"; }
   font-size: .84rem;
   font-weight: 650;
 }
-input[type="text"],textarea {
+input[type="text"],input[type="date"],textarea {
   display: block;
   width: 100%;
   color: var(--text);
@@ -534,6 +534,20 @@ input::placeholder,textarea::placeholder { color: var(--muted); }
   margin-top: .45rem;
   overflow-wrap: anywhere;
 }
+.project-continuity,.project-continuity-content,.project-brief-form,.project-checkpoint,.project-brief,.continuity-resume {
+  display: grid;
+  gap: .7rem;
+}
+.project-brief-form[hidden],.project-continuity .file-picker[hidden] { display: none; }
+.project-continuity h2 { font-size: 1.72rem; }
+.project-continuity p,.project-continuity dd,.project-continuity li { overflow-wrap: anywhere; }
+.project-brief dt { font-weight: 650; }
+.project-brief dd { margin: 0; white-space: pre-wrap; }
+.project-checkpoint { border-block-start: 1px solid var(--border); padding-block-start: .75rem; }
+.project-checkpoint>.button,.continuity-resume>.button { justify-self: start; }
+.checkpoint-evidence summary { cursor: pointer; }
+.continuity-resume label { overflow-wrap: anywhere; }
+.continuity-resume input { accent-color: var(--accent); }
 .compose {
   display: grid;
   gap: .65rem;

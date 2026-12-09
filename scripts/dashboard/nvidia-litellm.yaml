@@ -1,0 +1,21 @@
+model_list:
+  - model_name: nvidia/nemotron-3.5-lightning-30b-a3b
+    litellm_params:
+      model: nvidia_nim/nvidia/nemotron-3.5-lightning-30b-a3b
+      api_key: os.environ/NVIDIA_API_KEY
+  - model_name: nvidia/nemotron-3.5-super-vl-120b-a12b
+    litellm_params:
+      model: nvidia_nim/nvidia/nemotron-3.5-super-vl-120b-a12b
+      api_key: os.environ/NVIDIA_API_KEY
+  - model_name: nvidia/nemotron-3-ultra-550b-a55b
+    litellm_params:
+      model: nvidia_nim/nvidia/nemotron-3-ultra-550b-a55b
+      api_key: os.environ/NVIDIA_API_KEY
+
+litellm_settings:
+  num_retries: 0
+  telemetry: false
+  turn_off_message_logging: true
+
+general_settings:
+  master_key: os.environ/ECC_DASHBOARD_MODEL_TOKEN

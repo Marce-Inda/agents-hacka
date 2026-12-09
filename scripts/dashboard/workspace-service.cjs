@@ -1,6 +1,6 @@
 'use strict';
 
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const { buildPlan } = require('../../skills/orchestrate-project/scripts/plan.cjs');
 const { activeJob, processIdentity } = require('./workspace-store.cjs');
 const { captureWorkspace, compareWorkspaces } = require('./workspace-baseline.cjs');
@@ -25,6 +25,22 @@ function appendEvent(events = [], value) {
   return [...events, event(value.kind, value.text)].slice(-MAX_EVENTS);
 }
 
+function recordStepEvent(step, value) {
+  const next = { ...step, events: appendEvent(step.events, value) };
+  if (value.kind !== 'model' || typeof value.model !== 'string') return next;
+  const { model } = value;
+  const provider = value.provider ?? 'nvidia';
+  const validModel = provider === 'nvidia' ? /^nvidia\/[a-z0-9.-]{1,100}$/.test(model)
+    : provider === 'openrouter' && /^[a-z0-9.-]{1,64}\/[a-z0-9.-]{1,100}:free$/.test(model);
+  if (!validModel) return next;
+  return {
+    ...next,
+    plannedModel: step.plannedModel || model,
+    plannedProvider: step.plannedProvider || (step.plannedModel ? 'nvidia' : provider),
+    model, modelProvider: provider,
+  };
+}
+
 function message(role, text) {
   return { role, text, at: now() };
 }
@@ -35,10 +51,21 @@ function withMessage(conversation, role, text) {
 
 function publicRun(run) {
   if (!run) return null;
-  const { context, ...visible } = run;
+  const { context: _context, writeBaseline: _writeBaseline, writeVerificationFingerprint: _writeVerificationFingerprint,
+    reviewFingerprint: _reviewFingerprint,
+    resumedStep: _resumedStep, ...visible } = run;
   const total = run.steps.length;
   const completed = run.steps.filter(step => step.status === 'completed').length;
   return { ...visible, progress: { completed, total, percent: total ? Math.floor(completed * 100 / total) : null } };
+}
+
+function storedBaseline(stepId, before) {
+  return { stepId, complete: before.complete, files: [...before.files] };
+}
+
+function workspaceFingerprint(snapshot) {
+  const files = [...snapshot.files].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  return createHash('sha256').update(JSON.stringify([snapshot.complete, files])).digest('hex');
 }
 
 function publicConversation(conversation) {
@@ -100,10 +127,45 @@ function createWorkspaceService({ store, runtime, capture = captureWorkspace, re
     return `${id}:${kind}`;
   }
 
-  function recover(id, current) {
+  function interruptedJobs(id, current) {
     const anotherOwnerIsActive = job => job?.instance !== owner.instance && activeJob(job);
     const interrupted = current.busy && !jobs.has(jobKey(id, 'main')) && !anotherOwnerIsActive(current.owner);
     const interruptedChat = current.chatBusy && !jobs.has(jobKey(id, 'chat')) && !anotherOwnerIsActive(current.chatOwner);
+    return { interrupted, interruptedChat };
+  }
+
+  function observeWorkspace(target, baseline) {
+    try {
+      const snapshot = capture(target);
+      const original = { files: new Map(baseline?.files || []), complete: baseline?.complete === true };
+      return { changes: compareWorkspaces(original, snapshot), reviewFingerprint: workspaceFingerprint(snapshot),
+        complete: snapshot.complete };
+    } catch {
+      return { changes: { complete: false, total: 0, files: [] }, reviewFingerprint: null, complete: false };
+    }
+  }
+
+  function writeStillVerified(target, run) {
+    if (!run.steps.some(step => step.agent === 'tdd-guide' && step.status === 'completed')) return true;
+    const { complete, reviewFingerprint } = observeWorkspace(target);
+    return complete && reviewFingerprint === run.writeVerificationFingerprint;
+  }
+
+  function interruptedRun(current, target, reason) {
+    if (!['planning', 'running'].includes(current.status) || (current.status === 'running' && !current.approvedAt)) return blockRun(current, reason);
+    if (!writeStillVerified(target, current)) {
+      return blockRun(current, 'No se pudo confirmar que los archivos sigan iguales a la última implementación verificada. Prepara un plan nuevo para revisar el estado actual.');
+    }
+    const requiresReview = current.steps.some(step => step.status === 'running' && step.agent === 'tdd-guide');
+    const run = blockRun(current, reason);
+    if (!requiresReview) return { ...run, resume: { requiresReview } };
+    const { changes, reviewFingerprint } = observeWorkspace(target, current.writeBaseline);
+    return { ...run, changes, reviewFingerprint: changes.complete ? reviewFingerprint : null,
+      resume: { requiresReview, reviewId: randomUUID() } };
+  }
+
+  function recover(id, current) {
+    const { interrupted, interruptedChat } = interruptedJobs(id, current);
     if (!interrupted && !interruptedChat) return current;
     const reason = 'El servidor se reinició durante la tarea.';
     const resumed = {
@@ -112,15 +174,16 @@ function createWorkspaceService({ store, runtime, capture = captureWorkspace, re
       chatBusy: interruptedChat ? false : current.chatBusy,
       owner: interrupted ? null : current.owner,
       chatOwner: interruptedChat ? null : current.chatOwner,
-      run: interrupted && current.run ? blockRun(current.run, reason) : current.run,
+      run: interrupted && current.run
+        ? interruptedRun(current.run, store.getProject(current.projectId).target, reason) : current.run,
     };
     return interruptedChat ? withMessage(resumed, 'system', reason) : resumed;
   }
 
   function getRecord(id) {
     const current = store.getConversation(id);
-    const recovered = recover(id, current);
-    return recovered === current ? current : update(id, value => recover(id, value));
+    const { interrupted, interruptedChat } = interruptedJobs(id, current);
+    return interrupted || interruptedChat ? update(id, value => recover(id, value)) : current;
   }
 
   function startJob(id, kind, task, onError) {
@@ -153,9 +216,13 @@ function createWorkspaceService({ store, runtime, capture = captureWorkspace, re
         steps: proposedSteps(selected, Array.isArray(intake.assignments) ? intake.assignments : []),
       },
     }));
+    await finishPlanning(project, id);
+  }
+
+  async function finishPlanning(project, id) {
     for (const item of store.getConversation(id).run.steps) {
       if (item.agent === 'tdd-guide') break;
-      await executeStep(project, id, item);
+      if (item.status === 'queued') await executeStep(project, id, item);
     }
     update(id, current => withMessage({
       ...current, busy: false, owner: null,
@@ -163,42 +230,70 @@ function createWorkspaceService({ store, runtime, capture = captureWorkspace, re
     }, 'assistant', current.run.summary));
   }
 
-  async function executeStep(project, id, item) {
-    const conversation = updateRun(id, run => updateStep(run, item.id, step => ({
-      ...step, status: 'running', startedAt: now(),
-      events: appendEvent(step.events, { kind: 'started', text: 'Hito iniciado.' }),
-    })));
+  async function executeStep(project, id, item, before) {
+    const conversation = updateRun(id, run => {
+      const updated = updateStep(run, item.id, step => ({
+        ...step, status: 'running', startedAt: now(),
+        events: appendEvent(step.events, { kind: 'started', text: 'Hito iniciado.' }),
+      }));
+      if (!before || run.writeBaseline?.stepId === item.id) return updated;
+      return { ...updated, writeBaseline: storedBaseline(item.id, before) };
+    });
     const { run } = conversation;
     const step = run.steps.find(value => value.id === item.id);
     const result = await runtime.execute({
       project, conversation: { ...conversation, ...run.context }, run, step,
+      canRetryWritable: () => {
+        if (!before?.complete) return false;
+        try {
+          const changes = compareWorkspaces(before, capture(project.target));
+          return changes.complete && changes.total === 0;
+        } catch {
+          return false;
+        }
+      },
       onSpawn: pid => update(id, current => ({
         ...current, owner: { ...owner, childPid: pid, childIdentity: processIdentity(pid) },
       })),
-      onEvent: value => updateRun(id, current => updateStep(current, item.id, valueStep => ({
-        ...valueStep, events: appendEvent(valueStep.events, value),
-      }))),
+      onEvent: value => updateRun(id, current => updateStep(current, item.id, step => recordStepEvent(step, value))),
     });
     if (result?.verified !== true || typeof result.text !== 'string' || !result.text.trim()) {
       throw new Error(result?.text || 'El agente no aportó evidencia de verificación.');
     }
-    updateRun(id, current => updateStep(current, item.id, value => ({
-      ...value, status: 'completed', finishedAt: now(), result: result.text.slice(0, 12000),
-      events: appendEvent(value.events, { kind: 'verified', text: 'Hito verificado.' }),
-    })));
+    const observation = before ? observeWorkspace(project.target, run.writeBaseline) : null;
+    updateRun(id, current => {
+      const completed = updateStep(current, item.id, value => ({
+        ...value, status: 'completed', finishedAt: now(), result: result.text.slice(0, 12000),
+        events: appendEvent(value.events, { kind: 'verified', text: 'Hito verificado.' }),
+      }));
+      return observation ? {
+        ...withWriteChanges(completed, observation.changes),
+        writeVerificationFingerprint: observation.complete ? observation.reviewFingerprint : null,
+      } : completed;
+    });
+  }
+
+  function withWriteChanges(run, changes) {
+    const { writeBaseline: _writeBaseline, resumedStep: _resumedStep, ...visible } = run;
+    return {
+      ...visible, changes,
+      events: appendEvent(visible.events, { kind: 'file',
+        text: `${changes.total} archivos con cambios detectados${changes.complete ? '' : ' en una comprobación parcial'}.` }),
+    };
   }
 
   async function executePlan(project, id, approved) {
     for (const item of approved.steps.filter(step => step.status === 'queued')) {
       const before = item.agent === 'tdd-guide' ? capture(project.target) : null;
-      await executeStep(project, id, item);
-      if (before) {
-        const changes = compareWorkspaces(before, capture(project.target));
-        updateRun(id, run => ({
-          ...run, changes,
-          events: appendEvent(run.events, { kind: 'file',
-            text: `${changes.total} archivos con cambios detectados${changes.complete ? '' : ' en una comprobación parcial'}.` }),
-        }));
+      try {
+        await executeStep(project, id, item, before);
+      } catch (error) {
+        try {
+          if (before) updateRun(id, run => withWriteChanges(run, observeWorkspace(project.target, run.writeBaseline).changes));
+        } catch {
+          // Preserve the execution failure if a partial snapshot could not be recorded.
+        }
+        throw error;
       }
     }
     update(id, current => withMessage({
@@ -223,7 +318,7 @@ function createWorkspaceService({ store, runtime, capture = captureWorkspace, re
       }, 'user', text.trim());
       if (kind === 'chat') return { ...conversation, chatBusy: true, chatOwner: owner };
       const previousRuns = conversation.run
-        ? [conversation.run, ...(conversation.previousRuns || [])].slice(0, 8)
+        ? [archiveRun(conversation.run), ...(conversation.previousRuns || [])].slice(0, 8)
         : conversation.previousRuns || [];
       const run = {
         id: randomUUID(), status: 'planning', request: text.trim(), summary: '', criteria: [], workflow: null,
@@ -258,9 +353,66 @@ function createWorkspaceService({ store, runtime, capture = captureWorkspace, re
       };
       return { ...conversation, run: approved, busy: true, owner };
     }, { exclusiveExecution: true });
-    startJob(id, 'main', () => executePlan(project, id, pending.run), error => {
+    startRun(id, () => executePlan(project, id, pending.run));
+    return publicConversation(pending);
+  }
+
+  function archiveRun(run) {
+    const { writeBaseline: _writeBaseline, writeVerificationFingerprint: _writeVerificationFingerprint, reviewFingerprint: _reviewFingerprint,
+      resume: _resume, resumedStep: _resumedStep, ...archived } = run;
+    return archived;
+  }
+
+  function startRun(id, task) {
+    startJob(id, 'main', task, error => {
       update(id, value => ({ ...value, busy: false, owner: null, run: blockRun(value.run, runtimeError(error)) }));
     });
+  }
+
+  function resume(id, { runId, reviewedChanges, reviewId }) {
+    const current = getRecord(id);
+    const project = store.getProject(current.projectId);
+    const pending = update(id, conversation => {
+      const { run } = conversation;
+      if (!run?.resume || run.id !== runId || run.status !== 'blocked' || conversation.busy) {
+        throw httpError(409, 'La ejecución indicada no está disponible para reanudar.');
+      }
+      if (!writeStillVerified(project.target, run)) {
+        const { resume: _resume, ...retained } = run;
+        return { ...conversation, run: blockRun(retained, 'Los archivos ya no coinciden con la implementación verificada. Prepara un plan nuevo.') };
+      }
+      if (run.resume.requiresReview) {
+        if (reviewedChanges !== true) throw httpError(409, 'Revisa los cambios parciales antes de continuar.');
+        if (reviewId !== run.resume.reviewId) throw httpError(409, 'La revisión está desactualizada. Vuelve a revisar los cambios.');
+        const { changes, reviewFingerprint } = observeWorkspace(project.target, run.writeBaseline);
+        if (!changes.complete || !reviewFingerprint || reviewFingerprint !== run.reviewFingerprint) {
+          return { ...conversation, run: {
+            ...run, changes, reviewFingerprint: changes.complete ? reviewFingerprint : null,
+            resume: { ...run.resume, reviewId: randomUUID() },
+          } };
+        }
+      }
+      const { resume: _resume, reviewFingerprint: _reviewFingerprint, error: _error, ...retained } = run;
+      const interruptedWrite = run.steps.find(step => step.status === 'blocked' && step.agent === 'tdd-guide');
+      const active = {
+        ...retained, status: run.approvedAt ? 'running' : 'planning', finishedAt: null,
+        ...(interruptedWrite ? { resumedStep: interruptedWrite.id } : {}),
+        events: appendEvent(run.events, { kind: 'resumed', text: 'Se reanuda desde el hito pendiente.' }),
+        steps: run.steps.map(step => step.status === 'blocked' ? { ...step, status: 'queued', finishedAt: null } : step),
+      };
+      return { ...conversation, run: active, busy: true, owner };
+    }, { exclusiveExecution: Boolean(current.run?.approvedAt) });
+    if (!pending.busy) {
+      if (!pending.run.resume) throw httpError(409, pending.run.error);
+      if (!pending.run.reviewFingerprint) {
+        throw httpError(409, 'No se pudo comprobar toda la carpeta desde el punto guardado. Revisa el estado o prepara un plan nuevo.');
+      }
+      throw httpError(409, 'Los archivos cambiaron desde la última revisión. Revisa los cambios actualizados.');
+    }
+    const { run } = pending;
+    if (run.approvedAt) startRun(id, () => executePlan(project, id, run));
+    else if (run.steps.length) startRun(id, () => finishPlanning(project, id));
+    else startRun(id, () => preparePlan(project, { ...pending, ...run.context }, run.request));
     return publicConversation(pending);
   }
 
@@ -277,8 +429,12 @@ function createWorkspaceService({ store, runtime, capture = captureWorkspace, re
     createConversation(projectId, body) {
       return publicConversation(store.createConversation(projectId, body));
     },
+    saveProjectBrief: (id, body) => store.saveProjectBrief(id, body),
+    exportProjectContinuity: id => store.exportProjectContinuity(id),
+    importProjectContinuity: (id, body) => store.importProjectContinuity(id, body),
     postMessage,
     approve,
+    resume,
   };
 }
 

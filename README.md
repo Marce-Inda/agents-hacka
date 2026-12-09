@@ -1105,6 +1105,100 @@ directory, or in the absolute path set by `ECC_DASHBOARD_DATA_DIR`. Use
 Selecting an existing folder through the browser creates a working copy.
 Enter its absolute local path to work directly on the original.
 
+**Continuing a hackathon project across sessions**
+
+Open **Dónde quedamos** to keep an objective, a demo checklist, a deadline
+and confirmed decisions with the project. A new conversation receives the
+same brief and a checkpoint from previous work. The card shows verified
+steps, the next pending step and any observed partial changes.
+
+If the server stops mid-run, open the interrupted conversation and use
+**Continuar** to resume it. Review partial changes before continuing an
+interrupted edit. The dashboard keeps completed steps and asks for a new
+plan if it can no longer confirm the saved state of verified work.
+
+In Codespaces, place the dashboard state under `/workspaces` and reuse the
+same data directory after stopping or rebuilding the container:
+
+```bash
+ECC_DASHBOARD_DATA_DIR=/workspaces/.agent-hacka/dashboard-workspaces npm run dashboard:web
+```
+
+Set the same variable when launching the dashboard with a model provider.
+Export the project checkpoint as JSON to move its brief and evidence to
+another environment. Import it into a project with no existing brief or
+runs. The JSON carries project context. Keep the source code, uncommitted
+changes and attachments backed up separately.
+
+**Optional NVIDIA models for the web dashboard**
+
+With Node.js 20.6 or newer and [uv](https://docs.astral.sh/uv/), you can run
+the dashboard against NVIDIA Build through a local [LiteLLM proxy](https://docs.litellm.ai/docs/providers/nvidia_nim).
+Keep `NVIDIA_API_KEY` in `.env` at the repository root. Generate a separate
+local proxy token once from that same directory:
+
+```bash
+(umask 077; set -o noclobber; printf 'ECC_DASHBOARD_MODEL_TOKEN=sk-%s\n' "$(openssl rand -hex 32)" > .env.nvidia.local)
+```
+
+Start LiteLLM in one terminal:
+
+```bash
+uvx --from 'litellm[proxy]==1.113.0' --env-file .env --env-file .env.nvidia.local \
+  litellm --host 127.0.0.1 --port 4000 --config scripts/dashboard/nvidia-litellm.yaml
+```
+
+Start the dashboard in a second terminal. It reads the local proxy token
+from `.env.nvidia.local`, while LiteLLM handles the NVIDIA key.
+
+```bash
+ECC_DASHBOARD_MODEL_MODE=nvidia ECC_DASHBOARD_MODEL_URL=http://127.0.0.1:4000/v1 \
+  node --env-file=.env.nvidia.local scripts/dashboard-web.js
+```
+
+The proxy lists three NVIDIA Build prototype endpoints and leaves model
+fallbacks to the dashboard. Simple tasks try Lightning, Super, then Ultra.
+Implementation and complex planning try Super, then Ultra. Architecture and
+security start with Ultra. Image attachments use Super, the vision-capable
+model in this configuration. If an implementation step has started a tool or
+the workspace cannot be verified as unchanged, switching stops and the dashboard
+shows any observed partial changes.
+
+**Optional OpenRouter fallback**
+
+Add `OPENROUTER_API_KEY` to `.env` alongside your NVIDIA key. Start a separate
+LiteLLM proxy on loopback port 4001 from another terminal:
+
+```bash
+uvx --from 'litellm[proxy]==1.113.0' --env-file .env --env-file .env.nvidia.local \
+  litellm --host 127.0.0.1 --port 4001 --config scripts/dashboard/openrouter-litellm.yaml
+```
+
+Use this dashboard command to enable the fallback:
+
+```bash
+ECC_DASHBOARD_MODEL_MODE=nvidia ECC_DASHBOARD_MODEL_URL=http://127.0.0.1:4000/v1 \
+  ECC_DASHBOARD_OPENROUTER_URL=http://127.0.0.1:4001/v1 \
+  node --env-file=.env.nvidia.local scripts/dashboard-web.js
+```
+
+The OpenRouter proxy offers only the `:free` variants of Flint 1.1 and
+Particle-1 and sets a zero prompt and completion price limit on requests.
+Simple text turns start with Flint. Implementation and other complex turns
+start with Particle and can switch to Flint for text-only work. Image
+attachments require Particle.
+When a safe retry reaches OpenRouter, the dashboard shows the provider and
+model. The dashboard stops if the available free models cannot complete the
+step.
+
+Prompts and the project context used by the model are sent to the provider
+handling the request. Open a separate test repository without credentials for
+the first run. To use hosted models on this checkout itself, place both
+environment files outside it and pass their new paths to the startup
+commands. Model access and quotas depend on your provider accounts.
+`npm run dashboard:web` continues to use the local Codex session when
+NVIDIA mode is unset.
+
 Launch the desktop dashboard to visually explore ECC components:
 
 ```bash

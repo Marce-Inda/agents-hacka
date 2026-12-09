@@ -1,14 +1,17 @@
 const formatter = new Intl.DateTimeFormat('es', { dateStyle: 'short', timeStyle: 'short' });
 const formatTime = value => value && Number.isFinite(Date.parse(value)) ? formatter.format(new Date(value)) : '';
+const dayFormatter = new Intl.DateTimeFormat('es-AR', { dateStyle: 'short', timeZone: 'UTC' });
 const statusLabels = Object.freeze({
   planning: 'Preparando plan', awaiting_approval: 'Requiere aprobación', running: 'En curso',
   completed: 'Terminado', blocked: 'Bloqueado', queued: 'En espera',
 });
 const eventLabels = Object.freeze({
   approved: 'Aprobación', blocked: 'Bloqueo', command: 'Comando', file: 'Archivos',
-  runtime: 'Ejecución', started: 'Inicio', test: 'Prueba', verified: 'Verificación',
+  model: 'Modelo', 'model-fallback': 'Cambio de modelo', resumed: 'Reanudación', runtime: 'Ejecución',
+  started: 'Inicio', test: 'Prueba', verified: 'Verificación',
 });
 const stepMarkers = Object.freeze({ completed: '✓', running: '›', queued: '·', blocked: '!' });
+const providerLabels = Object.freeze({ nvidia: 'NVIDIA', openrouter: 'OpenRouter' });
 const projectArt = Object.freeze({ greenfield: 'katana-desenfundada.webp', existing: 'katana-en-vaina.webp' });
 
 export function element(tag, attrs = {}, ...children) {
@@ -175,6 +178,22 @@ function dependencyNames(step, ids) {
   return step.dependsOn ? [ids.get(step.dependsOn) || step.dependsOn] : [];
 }
 
+function modelLabel(model, provider) {
+  const label = Object.hasOwn(providerLabels, provider) ? providerLabels[provider]
+    : model.startsWith('nvidia/') ? providerLabels.nvidia : null;
+  return label ? label + ' · ' + model : model;
+}
+
+function stepModel(step) {
+  if (!step.model) return null;
+  const style = 'step-time step-responsibility';
+  const current = modelLabel(step.model, step.modelProvider);
+  const planned = step.plannedModel && modelLabel(step.plannedModel, step.plannedProvider);
+  if (!planned || planned === current) return text('Modelo · ' + current, style);
+  const label = step.status === 'completed' ? 'Modelo usado' : 'Último modelo intentado';
+  return text('Modelo previsto · ' + planned + ' · ' + label + ' · ' + current, style);
+}
+
 function stepDetails(step, ids, open, current) {
   const deps = dependencyNames(step, ids);
   const events = step.events ?? [];
@@ -187,7 +206,8 @@ function stepDetails(step, ids, open, current) {
     element('details', { 'data-step-id': step.id, open },
       element('summary', {},
         element('div', { className: 'step-heading' }, element('h3', {}, step.agent), status(step.status)),
-        text(step.responsibility, 'step-responsibility')),
+        text(step.responsibility, 'step-responsibility'),
+        stepModel(step)),
       element('div', { className: 'step-body' },
         deps.length ? text('Depende de ' + deps.join(', '), 'step-deps') : null,
         timing ? text(timing, 'step-time') : null,
@@ -201,10 +221,10 @@ function approvalButton(run, onApprove) {
   return element('div', { className: 'form-actions' }, approve);
 }
 
-function changedFiles(changes) {
+function changedFiles(changes, open = false) {
   if (!changes) return null;
   const labels = { added: 'Nuevo', modified: 'Modificado', deleted: 'Eliminado' };
-  return element('details', { className: 'run-activity' },
+  return element('details', { className: 'run-activity', open },
     element('summary', {}, 'Archivos con cambios · ' + changes.total),
     changes.complete ? null : text('La comprobación fue parcial.', 'small-text'),
     changes.files.length ? element('ul', { className: 'attachment-list' },
@@ -212,7 +232,142 @@ function changedFiles(changes) {
       text('No se detectaron cambios en los archivos comprobados.', 'small-text'));
 }
 
-export function createRunView(run, openSteps, onApprove, verified = false) {
+const briefFields = [
+  ['objective', 'Objetivo', 4000],
+  ['demo', 'Qué debe funcionar en la demo', 2000],
+  ['deadline', 'Fecha de entrega', 10],
+  ['decisions', 'Decisiones confirmadas', 8020, true],
+  ['mustHave', 'Imprescindible para la demo', 8020, true],
+  ['niceToHave', 'Si queda tiempo', 8020, true],
+];
+
+function projectBriefDetails(brief) {
+  const fields = briefFields.filter(([key]) => brief[key]?.length);
+  if (!fields.length) return null;
+  return element('dl', { className: 'project-brief' }, fields.map(([key, label, , list]) =>
+    element('div', {}, element('dt', {}, label), element('dd', {}, list
+      ? element('ul', { className: 'criteria' }, brief[key].map(item => element('li', {}, item)))
+      : key === 'deadline' ? element('time', { datetime: brief[key] },
+        Number.isFinite(Date.parse(brief[key])) ? dayFormatter.format(new Date(brief[key])) : brief[key]) : brief[key]))));
+}
+
+function checkpointEvidence(checkpoint) {
+  const current = (checkpoint.steps ?? []).filter(step => step.status === 'completed')
+    .map(step => ({ ...step, runId: checkpoint.runId }));
+  const all = [...current, ...(checkpoint.recentVerified ?? [])];
+  const unique = new Map();
+  for (const step of all) {
+    const key = JSON.stringify([step.runId, step.agent, step.responsibility]);
+    if (!unique.has(key)) unique.set(key, step);
+  }
+  return [...unique.values()].slice(0, 8);
+}
+
+function projectCheckpoint(checkpoint, currentConversation, onOpen) {
+  if (!checkpoint) return null;
+  const verified = checkpointEvidence(checkpoint);
+  return element('div', { className: 'project-checkpoint' },
+    element('div', { className: 'section-heading' },
+      element('h3', {}, checkpoint.imported ? 'Avance importado' : 'Último plan'), status(checkpoint.status)),
+    checkpoint.summary && text(checkpoint.summary),
+    checkpoint.error && text(checkpoint.error, 'blocker'),
+    checkpoint.next && element('p', {},
+      element('strong', {}, 'Siguiente hito'), ' · ' + (checkpoint.next.responsibility || checkpoint.next.agent)),
+    verified.length ? element('details', { className: 'checkpoint-evidence' },
+      element('summary', {}, 'Hitos verificados · ' + verified.length),
+      element('ul', { className: 'criteria' }, verified.map(step =>
+        element('li', {}, step.responsibility || step.agent, step.result && text(step.result, 'small-text'))))) : null,
+    changedFiles(checkpoint.partial),
+    checkpoint.conversationId && checkpoint.conversationId !== currentConversation
+      ? button('Abrir conversación', () => onOpen?.(checkpoint.conversationId)) : null);
+}
+
+export function createProjectContinuity({ onSave, onExport, onImport, onOpen }) {
+  let brief = {};
+  const summary = element('div', { className: 'project-continuity-content' });
+  const fields = new Map(briefFields.map(([key, , limit]) => [
+    key, element(key === 'deadline' ? 'input' : 'textarea', {
+      id: 'continuity-' + key, maxlength: limit,
+      type: key === 'deadline' ? 'date' : null, rows: key === 'deadline' ? null : 2,
+    }),
+  ]));
+  const save = element('button', { type: 'submit', className: 'button primary' }, 'Guardar ficha');
+  const cancel = button('Cancelar', () => {
+    form.hidden = true;
+    edit.focus();
+  });
+  const form = element('form', { className: 'project-brief-form', hidden: true, submit: async event => {
+    event.preventDefault();
+    const values = Object.fromEntries(briefFields.map(([key, , , list]) => [
+      key, list ? fields.get(key).value.split(/\r?\n/).map(item => item.trim()).filter(Boolean) : fields.get(key).value.trim(),
+    ]));
+    save.disabled = true;
+    cancel.disabled = true;
+    try {
+      if (await onSave?.(values)) {
+        form.hidden = true;
+        edit.focus();
+      }
+    } finally {
+      save.disabled = false;
+      cancel.disabled = false;
+    }
+  } }, briefFields.map(([key, label, , list]) => element('div', { className: 'field' },
+    element('label', { for: 'continuity-' + key }, label), fields.get(key),
+    list ? text('Una entrada por línea.', 'field-note') : null)),
+  element('div', { className: 'form-actions' }, cancel, save));
+  const edit = button('Editar ficha', () => {
+    if (!form.hidden) return fields.get('objective').focus();
+    for (const [key, , , list] of briefFields) fields.get(key).value = list ? (brief[key] ?? []).join('\n') : (brief[key] ?? '');
+    form.hidden = false;
+    fields.get('objective').focus();
+  });
+  const exportButton = button('Exportar contexto', () => onExport?.());
+  const input = element('input', { type: 'file', accept: '.json,application/json', 'aria-label': 'Importar contexto' });
+  const importControl = element('label', { className: 'button file-picker' }, 'Importar contexto', input);
+  input.addEventListener('change', () => {
+    const [file] = input.files;
+    input.value = '';
+    if (file) onImport?.(file);
+  });
+  const view = element('section', { className: 'project-continuity', 'aria-labelledby': 'continuity-heading' },
+    element('div', { className: 'section-heading' }, element('h2', { id: 'continuity-heading' }, 'Dónde quedamos'), edit),
+    summary, form,
+    element('div', { className: 'file-actions' }, exportButton, importControl));
+  let displayed;
+  return { view, refresh(continuity, currentConversation) {
+    const signature = JSON.stringify([continuity, currentConversation]);
+    if (signature === displayed) return;
+    displayed = signature;
+    brief = continuity?.brief ?? {};
+    const overview = projectBriefDetails(brief);
+    const checkpoint = projectCheckpoint(continuity?.checkpoint, currentConversation, onOpen);
+    const repository = continuity?.repository;
+    summary.replaceChildren(...[
+      overview, checkpoint,
+      repository?.commit && text([repository.branch, repository.commit.slice(0, 12)].filter(Boolean).join(' · '), 'small-text'),
+      !overview && !checkpoint && text('Completa la ficha para compartir el objetivo y las decisiones entre conversaciones.', 'small-text'),
+    ].filter(Boolean));
+    exportButton.disabled = !continuity || (!overview && !checkpoint);
+    importControl.hidden = continuity?.canImport !== true;
+  } };
+}
+
+function resumeControls(run, onResume) {
+  if (run.status !== 'blocked' || !run.resume || !onResume) return null;
+  const requiresReview = run.resume.requiresReview === true;
+  const review = requiresReview ? element('input', { type: 'checkbox' }) : null;
+  const resume = button('Continuar plan', () => {
+    if (!requiresReview || review.checked) onResume(run.id, requiresReview, run.resume.reviewId, resume);
+  }, 'button primary');
+  resume.disabled = requiresReview;
+  review?.addEventListener('change', () => { resume.disabled = !review.checked; });
+  return element('div', { className: 'continuity-resume' },
+    review && element('label', {}, review, ' Revisé los cambios parciales y quiero continuar desde el estado actual del proyecto.'),
+    resume);
+}
+
+export function createRunView(run, openSteps, onApprove, verified = false, onResume) {
   if (!run) return null;
   const steps = run.steps ?? [];
   const ids = new Map(steps.map(step => [step.id, step.agent]));
@@ -244,7 +399,8 @@ export function createRunView(run, openSteps, onApprove, verified = false) {
       element('h2', {}, 'Agentes asignados'),
       element('ol', { className: 'step-list', role: 'list' },
         steps.map(step => stepDetails(step, ids, open(step.id), step === active)))) : null,
-    changedFiles(run.changes),
+    changedFiles(run.changes, run.resume?.requiresReview === true),
+    resumeControls(run, onResume),
     run.events?.length ? element('section', { className: 'run-activity' }, element('h2', {}, 'Actividad'), eventList(run.events)) : null);
 }
 

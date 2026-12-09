@@ -1,5 +1,5 @@
 import {
-  createAttachments, createComposer, createLanding, createMessage, createRunView, createSetup, element,
+  createAttachments, createComposer, createLanding, createMessage, createProjectContinuity, createRunView, createSetup, element,
 } from './workspace-ui.js';
 
 const byId = id => document.getElementById(id);
@@ -35,7 +35,9 @@ async function api(path, body) {
     throw new Error('El servidor no devolvió una respuesta válida.');
   }
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error || 'No se pudo completar la solicitud.');
+  if (!response.ok) {
+    throw Object.assign(new Error(result.error || 'No se pudo completar la solicitud.'), { status: response.status });
+  }
   return result;
 }
 
@@ -106,7 +108,9 @@ function renderChat() {
 }
 
 async function resumeProject(project) {
-  const last = project.conversations?.at(0);
+  const checkpoint = project.continuity?.checkpoint;
+  const pending = project.resumeConversationId || (checkpoint && checkpoint.status !== 'completed' && checkpoint.conversationId);
+  const last = (pending && project.conversations?.find(chat => chat.id === pending)) || project.conversations?.at(0);
   if (last) await openConversation(last.id);
   else await newConversation(project);
 }
@@ -114,6 +118,12 @@ async function resumeProject(project) {
 function createSessionView() {
   const title = element('h1', {}, memory.conversation.title);
   const context = element('p', { className: 'session-context' }, memory.project.name + ' · ' + (memory.project.target || ''));
+  const continuity = createProjectContinuity({
+    onSave: brief => updateProjectContinuity('/brief', async () => brief),
+    onExport: exportProjectContinuity,
+    onImport: importProjectContinuity,
+    onOpen: openConversation,
+  });
   const run = element('div', { 'aria-label': 'Trabajo en proceso' });
   run.addEventListener('click', event => {
     const details = event.target.closest('summary')?.closest('[data-step-id]');
@@ -123,10 +133,10 @@ function createSessionView() {
   const compose = createComposer((prompt, files, button, onDone) => submitMessage(prompt, 'plan', files, button, onDone));
   const history = element('div');
   const layout = element('section', { className: 'session' },
-    element('header', {}, title, context), run, attachments, compose.form, history);
+    element('header', {}, title, context), continuity.view, run, attachments, compose.form, history);
   ui.main.replaceChildren(layout);
   ui.main.setAttribute('aria-busy', 'false');
-  memory.currentView = { title, run, attachments, compose, history };
+  memory.currentView = { title, continuity, run, attachments, compose, history };
   memory.savedSnapshot = null;
 }
 
@@ -142,11 +152,12 @@ function renderPreviousRuns(runs, history) {
 
 function updateSession() {
   if (!memory.currentView) createSessionView();
-  const { title, run, attachments, compose, history } = memory.currentView;
+  const { title, continuity, run, attachments, compose, history } = memory.currentView;
   const current = memory.conversation;
   const previous = memory.savedSnapshot;
   if (previous?.runId !== current.run?.id) memory.stepPreferences.clear();
   title.textContent = current.title;
+  continuity.refresh(memory.project.continuity, current.id);
   const runVersion = JSON.stringify(current.run);
   if (previous?.runVersion !== runVersion) {
     const sameRun = Boolean(current.run && previous?.runId === current.run.id);
@@ -159,7 +170,7 @@ function updateSession() {
     const blocked = current.run?.steps?.find(step => step.status === 'blocked');
     if (blocked && memory.stepPreferences.get(blocked.id) !== false) opened.add(blocked.id);
     const focus = run.contains(document.activeElement) && document.activeElement.closest('[data-step-id]')?.dataset.stepId;
-    run.replaceChildren(...[createRunView(current.run, opened, approveRun, verified)].filter(Boolean));
+    run.replaceChildren(...[createRunView(current.run, opened, approveRun, verified, resumeRun)].filter(Boolean));
     if (focus) [...run.querySelectorAll('[data-step-id]')].find(item => item.dataset.stepId === focus)?.querySelector('summary')?.focus();
   }
   const attachmentVersion = JSON.stringify(current.attachments);
@@ -255,8 +266,10 @@ async function newConversation(project) {
   try {
     const { conversation } = await api(pathFor('projects', project.id) + '/conversations', {});
     if (marker !== memory.selection) return;
-    rememberConversation(conversation.id);
-    updateConversation(conversation, project);
+    const current = await api(pathFor('conversations', conversation.id));
+    if (marker !== memory.selection) return;
+    rememberConversation(current.conversation.id);
+    updateConversation(current.conversation, current.project);
     ui.main.querySelector('#work-request')?.focus();
   } catch (error) {
     if (marker !== memory.selection) return;
@@ -326,9 +339,16 @@ async function toConversation(suffix, body, button, onDone = () => {}) {
     const { conversation } = await api(pathFor('conversations', id) + suffix, await body());
     if (marker !== memory.selection) return;
     acceptResponse(conversation, project, sequence);
+    if (suffix === '/resume') notice('');
     onDone();
   } catch (error) {
-    if (marker === memory.selection) notice(error.message);
+    if (marker !== memory.selection) return;
+    if (suffix === '/resume' && error.status === 409) {
+      const current = await api(pathFor('conversations', id)).catch(() => null);
+      if (marker !== memory.selection) return;
+      if (current) acceptResponse(current.conversation, current.project, sequence);
+    }
+    notice(error.message);
   } finally {
     memory.pendingAction = false;
     if (button) button.disabled = false;
@@ -346,6 +366,66 @@ function submitMessage(text, kind, files, button, onDone) {
 
 function approveRun(id, button) {
   return toConversation('/approve', () => ({ runId: id }), button);
+}
+
+function resumeRun(id, reviewedChanges, reviewId, button) {
+  return toConversation('/resume', () => ({
+    runId: id, ...(reviewedChanges ? { reviewedChanges, reviewId } : {}),
+  }), button);
+}
+
+async function updateProjectContinuity(suffix, body) {
+  if (memory.pendingAction || !memory.project) return false;
+  const marker = memory.selection;
+  const id = memory.project.id;
+  const sequence = ++memory.requestId;
+  memory.pendingAction = true;
+  clearTimeout(memory.poll);
+  try {
+    const { project } = await api(pathFor('projects', id) + suffix, await body());
+    if (marker !== memory.selection) return false;
+    acceptResponse(memory.conversation, project, sequence);
+    notice(suffix === '/import' ? 'Contexto del proyecto importado.' : 'Ficha del proyecto guardada.');
+    return true;
+  } catch (error) {
+    if (marker === memory.selection) notice(error.message);
+    return false;
+  } finally {
+    memory.pendingAction = false;
+    if (memory.conversation) updateSession();
+    schedulePoll();
+  }
+}
+
+function importProjectContinuity(file) {
+  return updateProjectContinuity('/import', async () => {
+    if (file.size > 1024 * 1024) throw new Error('La copia de continuidad supera 1 MiB.');
+    try {
+      return JSON.parse(await file.text());
+    } catch {
+      throw new Error('Selecciona una copia de continuidad en formato JSON.');
+    }
+  });
+}
+
+async function exportProjectContinuity() {
+  if (!memory.project) return;
+  const marker = memory.selection;
+  const { id, name } = memory.project;
+  try {
+    const backup = await api(pathFor('projects', id) + '/export');
+    if (marker !== memory.selection) return;
+    const file = new Blob([JSON.stringify(backup, null, 2) + '\n'], { type: 'application/json' });
+    const url = URL.createObjectURL(file);
+    const prefix = name.replace(/[^\p{L}\p{N}_-]+/gu, '-').slice(0, 70) || 'proyecto';
+    const link = element('a', { href: url, download: prefix + '-continuidad.json' });
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (error) {
+    if (marker === memory.selection) notice(error.message);
+  }
 }
 
 function schedulePoll() {

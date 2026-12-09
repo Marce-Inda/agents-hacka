@@ -1,0 +1,29 @@
+model_list:
+  - model_name: recursive/flint-v1.1:free
+    litellm_params:
+      model: openrouter/recursive/flint-v1.1:free
+      api_base: https://openrouter.ai/api/v1
+      api_key: os.environ/OPENROUTER_API_KEY
+      extra_body:
+        provider:
+          max_price:
+            prompt: 0
+            completion: 0
+  - model_name: particle-ai/particle-1:free
+    litellm_params:
+      model: openrouter/particle-ai/particle-1:free
+      api_base: https://openrouter.ai/api/v1
+      api_key: os.environ/OPENROUTER_API_KEY
+      extra_body:
+        provider:
+          max_price:
+            prompt: 0
+            completion: 0
+
+litellm_settings:
+  num_retries: 0
+  telemetry: false
+  turn_off_message_logging: true
+
+general_settings:
+  master_key: os.environ/ECC_DASHBOARD_MODEL_TOKEN

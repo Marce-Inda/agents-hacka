@@ -12,6 +12,12 @@ const ID = '[a-zA-Z0-9_-]{1,80}';
 const ROUTES = [
   ['GET', /^\/api\/workspace$/, service => service.list()],
   ['POST', /^\/api\/workspace\/projects$/, (service, body) => service.createProject(body), 201],
+  ['POST', new RegExp(`^/api/workspace/projects/(${ID})/brief$`),
+    (service, body, id) => ({ project: service.saveProjectBrief(id, body) })],
+  ['GET', new RegExp(`^/api/workspace/projects/(${ID})/export$`),
+    (service, _body, id) => service.exportProjectContinuity(id)],
+  ['POST', new RegExp(`^/api/workspace/projects/(${ID})/import$`),
+    (service, body, id) => ({ project: service.importProjectContinuity(id, body) })],
   ['POST', new RegExp(`^/api/workspace/projects/(${ID})/conversations$`),
     (service, body, id) => ({ conversation: service.createConversation(id, body) }), 201],
   ['GET', new RegExp(`^/api/workspace/conversations/(${ID})$`),
@@ -20,6 +26,8 @@ const ROUTES = [
     (service, body, id) => ({ conversation: service.postMessage(id, body) }), 202],
   ['POST', new RegExp(`^/api/workspace/conversations/(${ID})/approve$`),
     (service, body, id) => ({ conversation: service.approve(id, body) }), 202],
+  ['POST', new RegExp(`^/api/workspace/conversations/(${ID})/resume$`),
+    (service, body, id) => ({ conversation: service.resume(id, body) }), 202],
 ];
 const ASSETS = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],

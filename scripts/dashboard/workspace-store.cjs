@@ -5,6 +5,7 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { readFileWithSharingRetry, writeFileAtomic } = require('../lib/atomic-write');
 const { withStateStoreLock } = require('../lib/state-store/file-lock');
+const { exportContinuity, parseBrief, parseContinuity, projectContinuity, resumeConversationId } = require('./project-continuity.cjs');
 
 const MAX_UPLOAD_BYTES = 12 * 1024 * 1024;
 const MAX_UPLOAD_FILES = 500;
@@ -175,14 +176,24 @@ function conversationRecord(state, id) {
 }
 
 function withHistory(project, conversations) {
+  const { brief: _brief, importedContinuity: _importedContinuity, ...visible } = project;
   return {
-    ...project,
+    ...visible,
+    resumeConversationId: resumeConversationId(project, conversations),
     conversations: conversations
       .filter(conversation => conversation.projectId === project.id)
       .reverse()
       .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''))
       .map(({ id, title }) => ({ id, title })),
   };
+}
+
+function withContinuity(project, conversations) {
+  return { ...withHistory(project, conversations), continuity: projectContinuity(project, conversations) };
+}
+
+function replaceProject(state, project) {
+  return { ...state, projects: state.projects.map(current => current.id === project.id ? project : current) };
 }
 
 function makeConversation(projectId, input) {
@@ -289,7 +300,7 @@ function createStore({ dataDir }) {
         projects: [...current.projects, project],
         conversations: [...current.conversations, conversation],
       };
-      return { next, result: { project: withHistory(project, next.conversations), conversation } };
+      return { next, result: { project: withContinuity(project, next.conversations), conversation } };
     });
   }
 
@@ -339,6 +350,31 @@ function createStore({ dataDir }) {
     });
   }
 
+  function saveProjectBrief(id, body) {
+    return update(current => {
+      const previous = projectRecord(current, id);
+      const project = { ...previous, brief: parseBrief(body, previous.target) };
+      return { next: replaceProject(current, project), result: withContinuity(project, current.conversations) };
+    });
+  }
+
+  function exportProjectContinuity(id) {
+    const current = state();
+    return exportContinuity(projectRecord(current, id), current.conversations);
+  }
+
+  function importProjectContinuity(id, snapshot) {
+    const { brief, checkpoint, repository } = parseContinuity(snapshot);
+    return update(current => {
+      const previous = projectRecord(current, id);
+      if (!projectContinuity(previous, current.conversations).canImport) {
+        throw failure(409, 'Solo puedes importar el contexto en un proyecto sin ficha ni ejecuciones.');
+      }
+      const project = { ...previous, brief, importedContinuity: { checkpoint, repository } };
+      return { next: replaceProject(current, project), result: withContinuity(project, current.conversations) };
+    });
+  }
+
   return {
     listProjects() {
       const current = state();
@@ -346,7 +382,7 @@ function createStore({ dataDir }) {
     },
     getProject(id) {
       const current = state();
-      return withHistory(projectRecord(current, id), current.conversations);
+      return withContinuity(projectRecord(current, id), current.conversations);
     },
     getConversation(id) {
       return conversationRecord(state(), id);
@@ -354,6 +390,9 @@ function createStore({ dataDir }) {
     createProject,
     createConversation,
     saveConversation,
+    saveProjectBrief,
+    exportProjectContinuity,
+    importProjectContinuity,
     addAttachments,
     updateConversation,
   };

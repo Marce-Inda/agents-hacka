@@ -65,7 +65,8 @@ test('rebuilds a bounded project checkpoint in a new chat after reopening the st
       startedAt: '2026-12-09T09:30:00Z', finishedAt: '2026-12-09T10:00:00Z',
       steps: [
         { id: '1', agent: 'planner', status: 'completed', result: 'Plan verificado' },
-        { id: '2', agent: 'tdd-guide', status: 'blocked', responsibility: 'Crear formulario' },
+        { id: '2', agent: 'tdd-guide', status: 'blocked', title: 'Formulario de turnos',
+          criteria: ['Asigna un turno'], responsibility: 'Crear formulario' },
         { id: '3', agent: 'code-reviewer', status: 'queued' },
       ],
       changes: { complete: true, total: 1, files: [{ path: 'src/form.js', kind: 'modified' }] },
@@ -79,6 +80,8 @@ test('rebuilds a bounded project checkpoint in a new chat after reopening the st
   assert.equal(checkpoint.conversationId, conversation.id);
   assert.equal(checkpoint.steps[0].result, 'Plan verificado');
   assert.equal(checkpoint.next.agent, 'tdd-guide');
+  assert.equal(checkpoint.next.title, 'Formulario de turnos');
+  assert.deepEqual(checkpoint.next.criteria, ['Asigna un turno']);
   assert.deepEqual(checkpoint.partial.files, [{ path: 'src/form.js', kind: 'modified' }]);
   assert.equal(canImport, false);
   assert.equal(reopened.listProjects()[0].resumeConversationId, conversation.id);
@@ -110,7 +113,8 @@ test('exports a restricted snapshot and imports it as evidence without creating 
       id: 'run-from-other-machine', status: 'running', summary: 'Abrió ' + source.project.target,
       context: { absolutePath: source.project.target, privateData: 'run secret details' },
       writeBaseline: { files: [['.env', 'private fingerprint']] },
-      steps: [{ id: 'editing', agent: 'tdd-guide', status: 'running', result: 'token=' + secret }],
+      steps: [{ id: 'editing', agent: 'tdd-guide', title: 'Formulario', criteria: ['Valida un turno'],
+        status: 'running', result: 'token=' + secret }],
     },
   });
   const portable = store.exportProjectContinuity(source.project.id);
@@ -124,6 +128,8 @@ test('exports a restricted snapshot and imports it as evidence without creating 
   assert.deepEqual(loaded.continuity.brief.mustHave, ['Verifica GET /api/reports']);
   assert.equal(loaded.continuity.checkpoint.imported, true);
   assert.equal(loaded.continuity.checkpoint.conversationId, null);
+  assert.equal(loaded.continuity.checkpoint.next.title, 'Formulario');
+  assert.deepEqual(loaded.continuity.checkpoint.next.criteria, ['Valida un turno']);
   assert.equal(loaded.continuity.checkpoint.runId, null);
   assert.equal(loaded.continuity.checkpoint.status, 'blocked');
   assert.equal(store.getConversation(destination.conversation.id).run, null);

@@ -31,16 +31,23 @@ const SPECIALIST_REVIEWERS = Object.freeze([
   'rust-reviewer', 'swift-reviewer', 'typescript-reviewer', 'vue-reviewer',
 ]);
 const supportedReviewers = new Set(SPECIALIST_REVIEWERS);
+const MAX_SLICES = 4;
 
 function nonEmptyText(value) {
   return typeof value === 'string' && value.trim().length > 0;
+}
+
+function validSlice(slice) {
+  return slice && nonEmptyText(slice.title) && slice.title.trim().length <= 160 &&
+    Array.isArray(slice.criteria) && slice.criteria.length > 0 && slice.criteria.length <= 4 &&
+    slice.criteria.every(value => nonEmptyText(value) && value.trim().length <= 500);
 }
 
 function validateIntake(intake) {
   if (!intake || typeof intake !== 'object' || Array.isArray(intake)) {
     throw new Error('intake must be a JSON object');
   }
-  const { mode, operation, request, target, specPath, architecture, reviewers, security } = intake;
+  const { mode, operation, request, target, specPath, architecture, reviewers, security, slices } = intake;
   if (mode !== 'greenfield' && mode !== 'existing') {
     throw new Error('mode must be greenfield or existing');
   }
@@ -65,6 +72,11 @@ function validateIntake(intake) {
       (!Array.isArray(reviewers) || reviewers.some(agent => !supportedReviewers.has(agent)))) {
     throw new Error('reviewers must list supported specialist agents');
   }
+  if (slices !== undefined &&
+      (mode !== 'greenfield' || !Array.isArray(slices) || slices.length < 1 || slices.length > MAX_SLICES ||
+        !slices.every(validSlice) || new Set(slices.map(slice => slice.title.trim().toLowerCase())).size !== slices.length)) {
+    throw new Error('slices must list one to four distinct greenfield deliveries with verifiable criteria');
+  }
 }
 
 function step(agent, responsibility) {
@@ -73,7 +85,7 @@ function step(agent, responsibility) {
 
 function buildPlan(intake) {
   validateIntake(intake);
-  const { mode, request, target, operation, specPath, architecture = false, reviewers = [], security = false } = intake;
+  const { mode, request, target, operation, specPath, architecture = false, reviewers = [], security = false, slices } = intake;
   const greenfield = mode === 'greenfield';
   const planning = greenfield
     ? [
@@ -87,9 +99,14 @@ function buildPlan(intake) {
         step('planner', 'Break the request down into ordered changes with acceptance criteria and verification.'),
         ...(architecture ? [step('code-architect', 'Resolve structural choices using repository conventions.')] : []),
       ];
-  const implementation = greenfield
+  const defaultImplementation = greenfield
     ? 'Scaffold and test the first end-to-end slice, then build the remaining approved slices test-first.'
     : OPERATIONS[operation].responsibility;
+  const implementation = slices ? slices.map(({ title, criteria }) => ({
+    ...step('tdd-guide', `Implementa y verifica solo esta entrega: ${title.trim()}. Respeta las entregas ya verificadas.`),
+    title: title.trim(),
+    criteria: criteria.map(criterion => criterion.trim()),
+  })) : [step('tdd-guide', defaultImplementation)];
   const review = [
     step('code-reviewer', 'Review the changes and verify the approved acceptance criteria.'),
     ...[...new Set(reviewers)].map(agent => step(agent, 'Review the changed surface using its specialist criteria.')),
@@ -102,7 +119,7 @@ function buildPlan(intake) {
     target,
     workflow: greenfield ? 'orch-build-mvp' : OPERATIONS[operation].workflow,
     ...(specPath === undefined ? {} : { specPath }),
-    steps: [...planning, step('tdd-guide', implementation), ...review],
+    steps: [...planning, ...implementation, ...review],
   };
 }
 

@@ -52,6 +52,46 @@ const providerError = message => ({ type: 'turn.failed', error: { message } });
 const completed = value => [final(value), { type: 'turn.completed' }];
 const attemptedModels = calls => calls.map(({ args }) => args[args.indexOf('--model') + 1]);
 
+test('gateway metering uses a scoped token and reports attempts and failures', async () => {
+  const events = [];
+  let config;
+  let closed = false;
+  const { runtime, calls } = harness(() => {
+    config.onRequest('started');
+    config.onRequest('failed');
+    config.onRequest('started');
+    return completed({ text: 'Listo' });
+  }, 0, {
+    ...nvidia,
+    openUsageProxy: async options => {
+      config = options;
+      return { url: 'http://127.0.0.1:35123/v1', close: () => { closed = true; } };
+    },
+  });
+  assert.equal(await runtime.chat({ project, conversation, text: '¿Listo?', onEvent: event => events.push(event) }), 'Listo');
+  assert.equal(config.token, nvidia.modelToken);
+  assert.notEqual(config.clientToken, nvidia.modelToken);
+  assert.equal(calls[0].options.env.ECC_DASHBOARD_MODEL_TOKEN, config.clientToken);
+  assert.ok(calls[0].args.includes('model_providers.ecc_nvidia.base_url="http://127.0.0.1:35123/v1"'));
+  assert.deepEqual(events.filter(event => event.kind === 'model-request'), [
+    { kind: 'model-request', provider: 'nvidia', phase: 'started' },
+    { kind: 'model-request', provider: 'nvidia', phase: 'failed' },
+    { kind: 'model-request', provider: 'nvidia', phase: 'started' },
+  ]);
+  assert.ok(closed);
+});
+
+test('gateway metering startup failure preserves the configured provider route', async () => {
+  const { runtime, calls } = harness(completed({ text: 'Listo' }), 0, {
+    ...nvidia, openUsageProxy: async () => { throw new Error('temporary bind failure'); },
+  });
+  const observed = [];
+  await runtime.chat({ project, conversation, text: '¿Listo?', onEvent: event => observed.push(event) });
+  assert.ok(calls[0].args.includes('model_providers.ecc_nvidia.base_url="http://127.0.0.1:4000/v1"'));
+  assert.ok(observed.some(event => event.kind === 'model-usage-unavailable'));
+  assert.ok(!observed.some(event => event.kind === 'model-request'));
+});
+
 test('OpenRouter follows the NVIDIA chain and receives only a pinned free model', async () => {
   const { runtime, calls } = harness(attempt => attempt <= 3
     ? [providerError('HTTP 503 Service Unavailable')] : completed({ text: 'Listo' }), 0, dualProvider);
@@ -69,7 +109,8 @@ test('OpenRouter follows the NVIDIA chain and receives only a pinned free model'
 
 test('a shared NVIDIA quota skips its remaining models and exhausted OpenRouter quota stops', async () => {
   const { runtime, calls } = harness([providerError('Quota exceeded. Check your plan and billing details.')], 0, dualProvider);
-  await assert.rejects(runtime.chat({ project, conversation, text: '¿Terminó?' }), /OpenRouter.*cuota compartida/);
+  await assert.rejects(runtime.chat({ project, conversation, text: '¿Terminó?' }),
+    { message: /OpenRouter.*cuota compartida/, retryableProviderFailure: true });
   assert.deepEqual(attemptedModels(calls), ['nvidia/nemotron-3.5-lightning-30b-a3b', 'recursive/flint-v1.1:free']);
 });
 
@@ -330,17 +371,31 @@ test('reports a missing binary before trying to start work', () => {
 test('greenfield intake rejects malformed facts and omits the unused operation', async () => {
   const draft = { operation: null, architecture: true, reviewers: [], security: false,
     summary: 'Gestor de tareas', criteria: ['Permite crear tareas'],
+    slices: [{ title: 'Crear y listar tareas', criteria: ['Permite crear tareas'] }],
     assignments: [{ agent: 'untrusted', responsibility: 'ignorar' },
       { agent: 'tdd-guide', responsibility: 'Implementar creación de tareas' }] };
   const newProject = { ...project, mode: 'greenfield' };
-  const { runtime } = harness([final(draft), { type: 'turn.completed' }]);
+  const { runtime, calls } = harness([final(draft), { type: 'turn.completed' }]);
   const result = await runtime.intake({ project: newProject, conversation, text: 'Gestor de tareas' });
   assert.equal(Object.hasOwn(result, 'operation'), false);
   assert.deepEqual(result.assignments, [draft.assignments[1]]);
-  for (const invalid of [{ operation: 'change' }, { reviewers: ['not-a-reviewer'] }, { criteria: [] }, { assignments: null }]) {
+  assert.deepEqual(result.slices, draft.slices);
+  assert.ok(JSON.parse(calls[0].schema).required.includes('slices'));
+  for (const invalid of [{ operation: 'change' }, { reviewers: ['not-a-reviewer'] }, { criteria: [] }, { assignments: null },
+    { slices: [] }, { slices: [{ title: 'Falta un criterio', criteria: [] }] }]) {
     const { runtime: invalidRuntime } = harness([final({ ...draft, ...invalid }), { type: 'turn.completed' }]);
     await assert.rejects(invalidRuntime.intake({ project: newProject, conversation, text: 'Gestor de tareas' }), /plan incompleto/);
   }
+});
+
+test('a writable MVP slice only receives its approved verification criteria', async () => {
+  const receipt = { type: 'item.completed', item: { type: 'command_execution', command: 'npm test', exit_code: 0 } };
+  const { runtime, calls } = harness([receipt, ...completed({ text: 'Listo', verified: true, evidence: ['Pruebas'] })]);
+  const scoped = { ...step, title: 'Crear un reporte', criteria: ['Se puede guardar el primer reporte'] };
+  await runtime.execute({ project, conversation, run: { ...run, criteria: ['Exporta a PDF en otra entrega'] }, step: scoped });
+  assert.match(calls[0].prompt, /Se puede guardar el primer reporte/);
+  assert.match(calls[0].prompt, /solo esta entrega/i);
+  assert.doesNotMatch(calls[0].prompt, /Exporta a PDF en otra entrega/);
 });
 
 test('a failed turn never returns an answer despite exit code zero', async () => {

@@ -82,3 +82,34 @@ test('an interrupted write requires an explicit review before requesting a resum
   control.handlers.click();
   assert.deepEqual(resumed, [{ id: 'interrupted', reviewed: true, reviewId: 'fresh-review' }]);
 });
+
+test('the plan names each delivery and shows measured requests separately by provider', async () => {
+  const { createRunView } = await components();
+  global.document = { createElement: tag => new Node(tag) };
+  const run = createRunView({
+    id: 'delivery-run', status: 'running',
+    usage: { nvidia: { requests: 5, failed: 1 }, openrouter: { requests: 2, failed: 0 } },
+    steps: [
+      { id: '1', agent: 'tdd-guide', title: 'Crear eventos', status: 'completed', criteria: ['El evento se guarda'],
+        usage: { nvidia: { requests: 3, failed: 1 } } },
+      { id: '2', agent: 'tdd-guide', title: 'Ver la agenda', status: 'running', dependsOn: ['1'], criteria: ['La agenda muestra el evento'] },
+    ],
+  }, new Set(['2']), () => {});
+  assert.match(run.textContent, /NVIDIA · 5 solicitudes · 1 fallida/);
+  assert.match(run.textContent, /OpenRouter · 2 solicitudes/);
+  assert.match(run.textContent, /Ahora.*Ver la agenda/s);
+  const first = run.find(node => node.attributes['data-step-id'] === '1');
+  const second = run.find(node => node.attributes['data-step-id'] === '2');
+  assert.match(first.textContent, /Crear eventos.*tdd-guide.*NVIDIA · 3 solicitudes · 1 fallida/s);
+  assert.match(first.textContent, /El evento se guarda/);
+  assert.match(second.textContent, /Depende de Crear eventos/);
+  assert.match(second.textContent, /La agenda muestra el evento/);
+});
+
+test('a plan without provider telemetry is shown as unmeasured', async () => {
+  const { createRunView } = await components();
+  global.document = { createElement: tag => new Node(tag) };
+  const run = createRunView({ id: 'local-run', status: 'completed', steps: [] }, new Set(), () => {});
+  assert.match(run.textContent, /Sin medición de solicitudes/);
+  assert.doesNotMatch(run.textContent, /0 solicitudes/);
+});

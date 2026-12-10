@@ -8,8 +8,8 @@ const test = require('node:test');
 const { createWorkspaceService } = require('../../scripts/dashboard/workspace-service.cjs');
 const { createStore } = require('../../scripts/dashboard/workspace-store.cjs');
 
-function setup(runtimeOverrides = {}, capture = () => ({ files: new Map(), complete: true })) {
-  const project = { id: 'p', name: 'Reportes', mode: 'existing', target: process.cwd(), conversations: [] };
+function setup(runtimeOverrides = {}, capture = () => ({ files: new Map(), complete: true }), mode = 'existing') {
+  const project = { id: 'p', name: 'Reportes', mode, target: process.cwd(), conversations: [] };
   let record = { id: 'c', projectId: 'p', title: 'Nueva conversación', messages: [], attachments: [], run: null, busy: false };
   const calls = [];
   const store = {
@@ -132,6 +132,128 @@ test('records NVIDIA and OpenRouter providers across a fallback', async () => {
   assert.equal(explorer.model, flint);
   assert.equal(explorer.modelProvider, 'openrouter');
   assert.equal(explorer.events.find(event => event.kind === 'model-fallback').text, 'NVIDIA alcanzó su cuota compartida.');
+});
+
+test('persists provider requests, including failed requests, by step and across the plan', async () => {
+  const started = provider => ({ kind: 'model-request', provider, phase: 'started' });
+  const failed = provider => ({ kind: 'model-request', provider, phase: 'failed' });
+  const { service, store } = setup({
+    async intake({ onEvent }) {
+      onEvent(started('nvidia'));
+      onEvent(started('nvidia'));
+      return { operation: 'feature', summary: 'Exportar reportes', criteria: ['Descarga un CSV'] };
+    },
+    async execute({ step, onEvent }) {
+      if (step.agent === 'code-explorer') {
+        onEvent(started('nvidia'));
+        onEvent(failed('nvidia'));
+        onEvent(started('openrouter'));
+        onEvent(started('../not-provider'));
+      }
+      return { verified: true, text: 'Resultado de ' + step.agent };
+    },
+  });
+  service.postMessage('c', { kind: 'plan', text: 'Agregar CSV' });
+  const { run } = await waitForIdle(service);
+  assert.deepEqual(run.intakeUsage, { nvidia: { requests: 2, failed: 0 } });
+  assert.deepEqual(run.steps[0].usage, { nvidia: { requests: 1, failed: 1 }, openrouter: { requests: 1, failed: 0 } });
+  assert.deepEqual(run.usage, { nvidia: { requests: 3, failed: 1 }, openrouter: { requests: 1, failed: 0 } });
+  assert.deepEqual(store.getConversation().run.usage, run.intakeUsage);
+});
+
+test('resumes a later delivery without replay and reviews the complete surviving patch once', async () => {
+  const workspace = new Map([['obsolete.js', 'previous']]);
+  const capture = () => ({ files: new Map(workspace), complete: true });
+  const called = [];
+  let started;
+  const secondStarted = new Promise(resolve => { started = resolve; });
+  const { service, store, runtime } = setup({
+    async intake() {
+      called.push('intake');
+      return { summary: 'Construir una agenda', criteria: ['Crear y ver un evento'], slices: [
+        { title: 'Crear un evento', criteria: ['Guarda un evento'] },
+        { title: 'Ver un evento', criteria: ['Se ve en la agenda'] },
+      ], assignments: [{ agent: 'tdd-guide', responsibility: 'Implementar toda la agenda' }] };
+    },
+    async execute({ step, run }) {
+      called.push(step.title ?? step.agent);
+      if (step.title === 'Crear un evento') {
+        workspace.set('event.js', 'first');
+        workspace.set('temporary.js', 'intermediate');
+        assert.match(step.responsibility, /Crear un evento/);
+      }
+      if (step.title === 'Ver un evento' && run.resumedStep !== step.id) {
+        workspace.set('calendar.js', 'partial');
+        started();
+        return new Promise(() => {});
+      }
+      if (step.title === 'Ver un evento') {
+        assert.equal(workspace.get('calendar.js'), 'partial');
+        workspace.set('calendar.js', 'final');
+        workspace.delete('temporary.js');
+        workspace.delete('obsolete.js');
+      }
+      if (step.agent === 'code-reviewer') {
+        assert.deepEqual(run.changes.files, [
+          { path: 'calendar.js', kind: 'added' }, { path: 'event.js', kind: 'added' }, { path: 'obsolete.js', kind: 'deleted' },
+        ]);
+      }
+      return { verified: true, text: 'Hito comprobado' };
+    },
+  }, capture, 'greenfield');
+  service.postMessage('c', { kind: 'plan', text: 'Crear y ver eventos' });
+  const { run: planned } = await waitForIdle(service);
+  assert.deepEqual(planned.steps.map(step => step.title ?? step.agent),
+    ['planner', 'architect', 'Crear un evento', 'Ver un evento', 'code-reviewer']);
+  service.approve('c', { runId: planned.id });
+  await secondStarted;
+  const saved = store.getConversation();
+  store.saveConversation({ ...saved, owner: null });
+  const restarted = createWorkspaceService({ store, runtime, capture });
+  const { run: interrupted } = restarted.getConversation('c').conversation;
+  assert.deepEqual(interrupted.steps.map(step => step.status), ['completed', 'completed', 'completed', 'blocked', 'queued']);
+  assert.deepEqual(interrupted.resume.changes.files, [{ path: 'calendar.js', kind: 'added' }]);
+  assert.equal(interrupted.startWriteBaseline, undefined);
+  restarted.resume('c', { runId: interrupted.id, reviewedChanges: true, reviewId: interrupted.resume.reviewId });
+  const { run: finished } = await waitForIdle(restarted);
+  assert.equal(finished.status, 'completed');
+  assert.equal(finished.steps[2].changes.total, 2);
+  assert.equal(finished.steps[3].changes.total, 3);
+  assert.deepEqual(called, ['intake', 'planner', 'architect', 'Crear un evento', 'Ver un evento', 'Ver un evento', 'code-reviewer']);
+});
+
+test('exhausted model quota pauses an approved delivery and retains partial changes for re-entry', async () => {
+  const files = new Map();
+  const called = [];
+  const capture = () => ({ files: new Map(files), complete: true });
+  const { service } = setup({
+    async intake() {
+      called.push('intake');
+      return { summary: 'Agenda', criteria: ['Crear y listar'], slices: [
+        { title: 'Crear', criteria: ['Guardar un evento'] }, { title: 'Listar', criteria: ['Mostrar el evento'] },
+      ] };
+    },
+    async execute({ step, run }) {
+      called.push(step.title ?? step.agent);
+      if (step.title === 'Crear') files.set('crear.js', 'verified');
+      if (step.title === 'Listar' && !run.resumedStep) {
+        files.set('listar.js', 'partial');
+        throw Object.assign(new Error('Se agotó la cuota gratuita.'), { retryableProviderFailure: true });
+      }
+      return { verified: true, text: 'Verificado' };
+    },
+  }, capture, 'greenfield');
+  service.postMessage('c', { kind: 'plan', text: 'Crear una agenda' });
+  const { run: planned } = await waitForIdle(service);
+  service.approve('c', { runId: planned.id });
+  const { run: paused } = await waitForIdle(service);
+  assert.match(paused.error, /cuota/);
+  assert.equal(paused.steps[2].status, 'completed');
+  assert.deepEqual(paused.resume.changes.files, [{ path: 'listar.js', kind: 'added' }]);
+  service.resume('c', { runId: paused.id, reviewedChanges: true, reviewId: paused.resume.reviewId });
+  const { run: finished } = await waitForIdle(service);
+  assert.equal(finished.status, 'completed');
+  assert.deepEqual(called, ['intake', 'planner', 'architect', 'Crear', 'Listar', 'Listar', 'code-reviewer']);
 });
 
 test('records partial changes and preserves the original reason a writable step failed', async () => {

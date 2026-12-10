@@ -1,3 +1,14 @@
+# Agent Hacka
+
+Agent Hacka is an independent adaptation for hackathons, based on
+[ECC by Affaan Mustafa and its contributors](https://github.com/affaan-m/ECC).
+This repository retains ECC's original copyright notice and [MIT license](LICENSE).
+
+Agent Hacka adds a visual dashboard for planning and running projects with
+specialized agents, picking up work across sessions, and switching between
+free models from NVIDIA and OpenRouter. See **Dashboard GUI** below for setup.
+The rest of this README also documents the upstream ECC toolkit.
+
 <p align="center">
   <img src="assets/hero.png" alt="ECC - the agent harness operating system" width="100%" />
 </p>
@@ -1130,6 +1141,16 @@ another environment. Import it into a project with no existing brief or
 runs. The JSON carries project context. Keep the source code, uncommitted
 changes and attachments backed up separately.
 
+**Delivering an MVP in small steps**
+
+For a new project, the dashboard proposes up to four ordered deliveries
+inside one plan. Each delivery has its own acceptance criteria and tests.
+Approve the plan once. The implementation verifies each delivery before
+starting the next one, and the plan keeps the completed deliveries if a
+session is interrupted or the model quota runs out. Use **Continuar plan**
+to resume when the provider is available again. Review any partial edits
+before resuming a delivery that was already writing files.
+
 **Optional NVIDIA models for the web dashboard**
 
 With Node.js 20.6 or newer and [uv](https://docs.astral.sh/uv/), you can run
@@ -1190,6 +1211,12 @@ attachments require Particle.
 When a safe retry reaches OpenRouter, the dashboard shows the provider and
 model. The dashboard stops if the available free models cannot complete the
 step.
+
+**Solicitudes al puente** shows how many requests the dashboard sent to
+each model gateway, by plan and by step, including failed requests the
+dashboard observed. Retries within a provider are outside this count.
+The regular Codex session and turns where local measurement is unavailable
+show no measured count.
 
 Prompts and the project context used by the model are sent to the provider
 handling the request. Open a separate test repository without credentials for

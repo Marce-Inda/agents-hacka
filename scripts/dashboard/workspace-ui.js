@@ -178,6 +178,26 @@ function dependencyNames(step, ids) {
   return step.dependsOn ? [ids.get(step.dependsOn) || step.dependsOn] : [];
 }
 
+const stepTitle = step => step.title || step.agent;
+
+function phaseDescription(step) {
+  const title = stepTitle(step);
+  return step.responsibility && step.responsibility !== title ? title + ' · ' + step.responsibility : title;
+}
+
+function requestUsage(usage) {
+  const providers = [];
+  for (const [provider, label] of Object.entries(providerLabels)) {
+    const { requests, failed } = usage?.[provider] ?? {};
+    if (!Number.isSafeInteger(requests) || requests < 0) continue;
+    const count = requests === 1 ? '1 solicitud' : requests + ' solicitudes';
+    const failures = Number.isSafeInteger(failed) && failed > 0 && failed <= requests
+      ? ' · ' + (failed === 1 ? '1 fallida' : failed + ' fallidas') : '';
+    providers.push(label + ' · ' + count + failures);
+  }
+  return providers.join(' | ');
+}
+
 function modelLabel(model, provider) {
   const label = Object.hasOwn(providerLabels, provider) ? providerLabels[provider]
     : model.startsWith('nvidia/') ? providerLabels.nvidia : null;
@@ -197,6 +217,7 @@ function stepModel(step) {
 function stepDetails(step, ids, open, current) {
   const deps = dependencyNames(step, ids);
   const events = step.events ?? [];
+  const usage = requestUsage(step.usage);
   const timing = [step.startedAt && 'Inicio ' + formatTime(step.startedAt),
     step.finishedAt && 'Fin ' + formatTime(step.finishedAt)].filter(Boolean).join(' · ');
   return element('li', {
@@ -205,12 +226,16 @@ function stepDetails(step, ids, open, current) {
     element('span', { className: 'step-marker', 'aria-hidden': 'true' }, stepMarkers[step.status] ?? '·'),
     element('details', { 'data-step-id': step.id, open },
       element('summary', {},
-        element('div', { className: 'step-heading' }, element('h3', {}, step.agent), status(step.status)),
-        text(step.responsibility, 'step-responsibility'),
-        stepModel(step)),
+        element('div', { className: 'step-heading' }, element('h3', {}, stepTitle(step)), status(step.status)),
+        step.title && step.title !== step.agent ? text('Agente · ' + step.agent, 'small-text step-responsibility') : null,
+        step.responsibility && step.responsibility !== step.title ? text(step.responsibility, 'step-responsibility') : null,
+        stepModel(step), usage ? text(usage, 'step-time step-responsibility') : null),
       element('div', { className: 'step-body' },
         deps.length ? text('Depende de ' + deps.join(', '), 'step-deps') : null,
         timing ? text(timing, 'step-time') : null,
+        step.criteria?.length ? element('div', {},
+          element('strong', {}, 'Cómo se verifica esta entrega'),
+          element('ul', { className: 'criteria' }, step.criteria.map(criterion => element('li', {}, criterion)))) : null,
         step.result ? text(step.result, 'step-result') : null,
         progressView(step.progress),
         events.length ? eventList(events) : text('Todavía no hay actividad registrada.', 'small-text'))));
@@ -257,7 +282,7 @@ function checkpointEvidence(checkpoint) {
   const all = [...current, ...(checkpoint.recentVerified ?? [])];
   const unique = new Map();
   for (const step of all) {
-    const key = JSON.stringify([step.runId, step.agent, step.responsibility]);
+    const key = JSON.stringify([step.runId, step.agent, step.title || step.responsibility]);
     if (!unique.has(key)) unique.set(key, step);
   }
   return [...unique.values()].slice(0, 8);
@@ -272,11 +297,11 @@ function projectCheckpoint(checkpoint, currentConversation, onOpen) {
     checkpoint.summary && text(checkpoint.summary),
     checkpoint.error && text(checkpoint.error, 'blocker'),
     checkpoint.next && element('p', {},
-      element('strong', {}, 'Siguiente hito'), ' · ' + (checkpoint.next.responsibility || checkpoint.next.agent)),
+      element('strong', {}, 'Siguiente hito'), ' · ' + (checkpoint.next.title || checkpoint.next.responsibility || checkpoint.next.agent)),
     verified.length ? element('details', { className: 'checkpoint-evidence' },
       element('summary', {}, 'Hitos verificados · ' + verified.length),
       element('ul', { className: 'criteria' }, verified.map(step =>
-        element('li', {}, step.responsibility || step.agent, step.result && text(step.result, 'small-text'))))) : null,
+        element('li', {}, step.title || step.responsibility || step.agent, step.result && text(step.result, 'small-text'))))) : null,
     changedFiles(checkpoint.partial),
     checkpoint.conversationId && checkpoint.conversationId !== currentConversation
       ? button('Abrir conversación', () => onOpen?.(checkpoint.conversationId)) : null);
@@ -370,9 +395,10 @@ function resumeControls(run, onResume) {
 export function createRunView(run, openSteps, onApprove, verified = false, onResume) {
   if (!run) return null;
   const steps = run.steps ?? [];
-  const ids = new Map(steps.map(step => [step.id, step.agent]));
+  const ids = new Map(steps.map(step => [step.id, stepTitle(step)]));
   const active = steps.find(step => step.status === 'running');
   const queued = steps.find(step => step.status === 'queued');
+  const usage = requestUsage(run.usage);
   const open = id => openSteps === null ? steps.some(step => step.id === id && ['running', 'blocked'].includes(step.status)) : openSteps.has(id);
   return element('section', { className: 'run-view session', 'aria-label': 'Plan y seguimiento' },
     element('section', { className: 'overview' },
@@ -387,9 +413,10 @@ export function createRunView(run, openSteps, onApprove, verified = false, onRes
       run.summary ? text(run.summary) : null,
       run.workflow ? text('Flujo · ' + run.workflow, 'small-text') : null,
       progressView(run.progress, verified),
+      text(usage ? 'Solicitudes al puente · ' + usage : 'Sin medición de solicitudes', 'small-text'),
       active || queued ? element('div', { className: 'phase-summary' },
-        active ? element('p', {}, element('strong', {}, 'Ahora'), ' · ' + active.agent + ' · ' + active.responsibility) : null,
-        queued ? element('p', {}, element('strong', {}, 'Siguiente'), ' · ' + queued.agent + ' · ' + queued.responsibility) : null) : null,
+        active ? element('p', {}, element('strong', {}, 'Ahora'), ' · ' + phaseDescription(active)) : null,
+        queued ? element('p', {}, element('strong', {}, 'Siguiente'), ' · ' + phaseDescription(queued)) : null) : null,
       run.criteria?.length ? element('section', {},
         element('h3', {}, 'Criterios de verificación'),
         element('ul', { className: 'criteria' }, run.criteria.map(criterion => element('li', {}, criterion)))) : null,

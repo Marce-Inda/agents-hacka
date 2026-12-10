@@ -106,7 +106,14 @@ function projectStep(value, imported, localPath) {
   return {
     id: id(value.id), agent: value.agent, responsibility: portableText(value.responsibility, 750, localPath), status,
     result: portableText(value.result, 900, localPath),
+    ...deliveryFields(value, localPath),
   };
+}
+
+function deliveryFields(value, localPath) {
+  const title = portableText(value.title, 120, localPath);
+  const criteria = asList(value.criteria, 4).map(item => portableText(item, 500, localPath)).filter(Boolean);
+  return { ...(title ? { title } : {}), ...(criteria.length ? { criteria } : {}) };
 }
 
 function timestamp(value) {
@@ -126,6 +133,7 @@ function checkpointFields(value, imported = false, localPath) {
       agent: entry.agent, responsibility: portableText(entry.responsibility, 500, localPath),
       result: portableText(entry.result, 500, localPath),
       runId: imported ? null : id(entry.runId), conversationId: imported ? null : id(entry.conversationId),
+      ...deliveryFields(entry, localPath),
     }];
   });
   return {
@@ -136,7 +144,8 @@ function checkpointFields(value, imported = false, localPath) {
     error: portableText(value.error, 1000, localPath),
     updatedAt: timestamp(value.updatedAt),
     steps, recentVerified,
-    next: next ? { id: next.id, agent: next.agent, responsibility: next.responsibility, status: next.status } : null,
+    next: next ? { id: next.id, agent: next.agent, responsibility: next.responsibility, status: next.status,
+      ...deliveryFields(next, localPath) } : null,
     partial: partialChanges(value.partial),
     requiresReview: value.requiresReview === true || (imported && value.status === 'running'),
   };

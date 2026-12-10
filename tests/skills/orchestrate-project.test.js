@@ -31,6 +31,20 @@ test('a greenfield spec is retained without replacing it with a new specificatio
   assert.match(plan.steps[0].responsibility, /existing specification/);
 });
 
+test('a greenfield plan verifies sequential deliveries before a single final review', () => {
+  const slices = [
+    { title: 'Crear un evento', criteria: ['Un evento aparece en la agenda'] },
+    { title: 'Filtrar eventos', criteria: ['El filtro conserva los eventos de la fecha elegida'] },
+  ];
+  const plan = buildPlan({ ...greenfield, slices });
+  assert.deepEqual(agents(plan), ['planner', 'architect', 'tdd-guide', 'tdd-guide', 'code-reviewer']);
+  assert.deepEqual(plan.steps.slice(2, 4).map(({ title, criteria }) => ({ title, criteria })), slices);
+  assert.ok(plan.steps.slice(2, 4).every(step => step.responsibility.includes(step.title)));
+  assert.throws(() => buildPlan({ ...greenfield, slices: [...slices, ...slices, slices[0]] }), /slices/);
+  assert.throws(() => buildPlan({ ...greenfield, slices: [{ title: 'Sin prueba', criteria: [] }] }), /slices/);
+  assert.throws(() => buildPlan({ ...existing, slices }), /slices/);
+});
+
 test('a feature starts with repo exploration and adds evidence-based reviewers after implementation', () => {
   const plan = buildPlan({ ...existing, architecture: true, reviewers: ['react-reviewer', 'react-reviewer'], security: true });
   assert.equal(plan.workflow, 'orch-add-feature');

@@ -88,11 +88,11 @@ function createWorkspaceHandler({ dataDir, runtime, reportError }) {
 
   function getService() {
     if (!service) {
+      const workspaceDirectory = dataDir || process.env.ECC_DASHBOARD_DATA_DIR ||
+        path.join(getAgentDataHome(), 'dashboard-workspaces');
       service = createWorkspaceService({
-        store: createStore({
-          dataDir: dataDir || process.env.ECC_DASHBOARD_DATA_DIR || path.join(getAgentDataHome(), 'dashboard-workspaces'),
-        }),
-        runtime: runtime || createRuntime(),
+        store: createStore({ dataDir: workspaceDirectory }),
+        runtime: runtime || createRuntime({ nvidiaWorkspaceRoot: workspaceDirectory }),
         reportError,
       });
     }

@@ -1109,8 +1109,8 @@ open an existing project, attach context, and review the selected agents and
 their plan before approving implementation. Open the previous capability
 catalog at `/catalog`.
 
-The workspace uses your locally authenticated Codex CLI. It stores project
-history and attachments in `dashboard-workspaces` under the ECC agent data
+The default execution mode uses your locally authenticated Codex CLI. The
+workspace stores project history and attachments in `dashboard-workspaces` under the ECC agent data
 directory, or in the absolute path set by `ECC_DASHBOARD_DATA_DIR`. Use
 `ECC_DASHBOARD_CODEX_BINARY` if the Codex executable is outside your PATH.
 Selecting an existing folder through the browser creates a working copy.
@@ -1151,7 +1151,30 @@ session is interrupted or the model quota runs out. Use **Continuar plan**
 to resume when the provider is available again. Review any partial edits
 before resuming a delivery that was already writing files.
 
-**Optional NVIDIA models for the web dashboard**
+**NVIDIA direct for the web dashboard**
+
+On Linux with Bubblewrap (`bwrap`) and usable user namespaces, set
+`ECC_DASHBOARD_MODEL_MODE=nvidia-direct` and provide `NVIDIA_API_KEY` to the
+dashboard server. In Codespaces, add the key as a
+[Codespaces secret](https://docs.github.com/en/codespaces/managing-your-codespaces/managing-your-account-specific-secrets-for-github-codespaces)
+and restart the Codespace so the server can inherit it. For a headless
+Codespace, run this command from the repository root:
+
+```bash
+ECC_DASHBOARD_MODEL_MODE=nvidia-direct \
+ECC_DASHBOARD_DATA_DIR=/workspaces/.agent-hacka/dashboard-workspaces \
+node -e 'const d = require("./scripts/dashboard-web.js"); d.listenDashboardServer(d.createDashboardServer());'
+```
+
+Create a project in the dashboard or import its files as a working copy.
+The direct mode uses NVIDIA's API for planning and review, applies approved
+edits within the dashboard-managed copy, and executes explicit Node.js test
+files in an isolated sandbox. It requires a successful test run after the
+last edit to verify a writing step. Use text-based Node.js projects and put
+briefing text in the task or in the imported project files. The direct mode
+uses a server-side API key and works without Codex CLI or its login.
+
+**NVIDIA models through the local LiteLLM proxy**
 
 With Node.js 20.6 or newer and [uv](https://docs.astral.sh/uv/), you can run
 the dashboard against NVIDIA Build through a local [LiteLLM proxy](https://docs.litellm.ai/docs/providers/nvidia_nim).

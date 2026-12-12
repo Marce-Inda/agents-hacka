@@ -137,6 +137,32 @@ function projectContext(project, conversation) {
   };
 }
 
+function directProjectContext(project, conversation) {
+  const { messages, attachments } = recentContext(conversation);
+  return {
+    name: text(project.name, 160), mode: project.mode,
+    memoriaDelProyecto: projectMemory(project.continuity), messages,
+    ...(attachments.length ? {
+      attachmentNames: attachments.map(attachment => text(attachment.path, 200)),
+      attachmentNote: 'Solo puedes leer archivos dentro de la carpeta del proyecto. Si un adjunto no está allí, pide su contenido.',
+    } : {}),
+  };
+}
+
+function managedProject(project, dataDirectory) {
+  try {
+    const projects = realpathSync(path.join(dataDirectory, 'projects'));
+    const target = realpathSync(project.target);
+    const expected = path.join(projects, path.basename(project.target));
+    if (target === expected && target !== projects && statSync(target).isDirectory()) {
+      return { ...project, target };
+    }
+  } catch {
+    // Missing or inaccessible project paths are reported by the dashboard.
+  }
+  throw new Error('NVIDIA directo requiere una carpeta administrada por el dashboard. Crea un proyecto o importa sus archivos.');
+}
+
 function attachmentRequirements(conversation) {
   const attachments = conversation.attachments || [];
   return {
@@ -457,17 +483,36 @@ function createRuntime({
   modelUrl = process.env.ECC_DASHBOARD_MODEL_URL || 'http://127.0.0.1:4000/v1',
   openRouterUrl = process.env.ECC_DASHBOARD_OPENROUTER_URL || '',
   modelToken = process.env.ECC_DASHBOARD_MODEL_TOKEN,
+  nvidiaApiKey = process.env.NVIDIA_API_KEY,
+  nvidiaFetch = globalThis.fetch,
+  nvidiaTools,
+  nvidiaWorkspaceRoot,
+  nvidiaSandboxAvailable = nvidiaTools ? () => true
+    : () => require('./nvidia-node-tests.cjs').nvidiaTestSandboxAvailable(),
   credentialDirectory = path.resolve(__dirname, '../..'),
   openUsageProxy = spawn === spawnProcess
     ? options => require('./model-usage-proxy.cjs').openModelUsageProxy(options) : null,
 } = {}) {
   const url = gatewayUrl(modelUrl);
   const fallbackUrl = openRouterUrl ? gatewayUrl(openRouterUrl) : null;
+  const direct = modelMode === 'nvidia-direct';
+  const providerName = direct ? 'NVIDIA' : 'Codex';
+  const contextFor = direct ? directProjectContext : projectContext;
   function executable() {
     return spawn === spawnProcess ? resolveExecutable(binary) : binary;
   }
 
   function status() {
+    if (direct) {
+      const provider = 'NVIDIA';
+      if (typeof nvidiaApiKey !== 'string' || !nvidiaApiKey.trim()) {
+        return { available: false, provider, detail: 'Configura NVIDIA_API_KEY para usar NVIDIA directo.' };
+      }
+      if (!nvidiaWorkspaceRoot || !nvidiaSandboxAvailable()) {
+        return { available: false, provider, detail: 'NVIDIA directo requiere un espacio de trabajo y un entorno aislado para pruebas Node.' };
+      }
+      return { available: true, provider, detail: 'NVIDIA directo. Los turnos usan la API de NVIDIA.' };
+    }
     const available = Boolean(executable());
     if (available && modelMode === 'nvidia') {
       if (!url) return { available: false, detail: 'La URL del puente de NVIDIA debe ser local y terminar en /v1.' };
@@ -478,7 +523,7 @@ function createRuntime({
         : 'Modo NVIDIA. Los turnos usan modelos gratuitos a través del puente local.' };
     }
     if (available && modelMode !== 'codex') {
-      return { available: false, detail: 'ECC_DASHBOARD_MODEL_MODE debe ser codex o nvidia.' };
+      return { available: false, detail: 'ECC_DASHBOARD_MODEL_MODE debe ser codex, nvidia o nvidia-direct.' };
     }
     return { available, detail: available
       ? 'Codex CLI detectado. Los turnos usan su sesión local.'
@@ -551,9 +596,32 @@ function createRuntime({
     }
   }
 
+  async function requestNvidia(options, validate) {
+    const project = managedProject(options.project, nvidiaWorkspaceRoot);
+    const { createNvidiaTurn } = require('./nvidia-direct.cjs');
+    const createTools = nvidiaTools || require('./nvidia-tools.cjs').createNvidiaTools;
+    const model = MODEL_IDS.super;
+    const turn = createNvidiaTurn({ apiKey: nvidiaApiKey.trim(), fetchImpl: nvidiaFetch, model, createTools });
+    options.onEvent?.({ kind: 'model', provider: 'nvidia', model, text: `Modelo NVIDIA: ${model}.` });
+    try {
+      return validate(await turn({ ...options, project, timeoutMs }), model);
+    } catch (error) {
+      const reason = error.providerFailure;
+      if (!MODEL_FAILURE_MESSAGES[reason]) throw error;
+      options.onEvent?.({ kind: 'provider-diagnostic', text: text(error.message, 400) });
+      const failure = providerTurnError(`NVIDIA detuvo el turno porque ${MODEL_FAILURE_MESSAGES[reason]}.`, reason);
+      if (reason === 'invalid_output' || (options.writable && error.toolActivity)) failure.retryableProviderFailure = true;
+      throw failure;
+    }
+  }
+
   async function request(options, route, validate) {
     const readiness = status();
     if (!readiness.available) throw new Error(readiness.detail);
+    if (direct) {
+      if (route.requiresVision) throw new Error('NVIDIA directo todavía no admite adjuntos de imagen.');
+      return requestNvidia(options, validate);
+    }
     if (modelMode === 'codex') return validate(await attempt(options, null, timeoutMs));
 
     if (projectContainsCredentials(options.project, credentialDirectory)) {
@@ -603,7 +671,7 @@ function createRuntime({
         + 'Empieza por un recorrido mínimo que se pueda demostrar; agrupa los cambios que se verifican juntos. '
         + 'No separes archivos o comandos en entregas propias. Una sola entrega alcanza para un pedido corto. '
         + 'No implementes el pedido.',
-      context: JSON.stringify({ request: requestText, project: projectContext(project, conversation) }),
+      context: JSON.stringify({ request: requestText, project: contextFor(project, conversation) }),
     }, { kind: 'intake', projectMode: project.mode, ...attachmentRequirements(conversation) }, ({ result }, model) => {
       const summary = text(result.summary);
       const criteria = strings(result.criteria, 8);
@@ -615,7 +683,7 @@ function createRuntime({
           reviewers.some(agent => !SUPPORTED_REVIEWERS.has(agent)) ||
           typeof result.architecture !== 'boolean' || typeof result.security !== 'boolean' ||
           (existing ? !OPERATIONS.has(result.operation) : result.operation !== null)) {
-        throw invalidOutput('Codex devolvió un plan incompleto o inválido.');
+        throw invalidOutput(`${providerName} devolvió un plan incompleto o inválido.`);
       }
       if (model === MODEL_IDS.lightning && (result.architecture || result.security || criteria.length >= 5)) {
         throw Object.assign(new Error('El plan requiere un modelo más capaz.'), { providerFailure: 'needs_stronger_model' });
@@ -640,7 +708,10 @@ function createRuntime({
       : 'Ejecuta solo el hito aprobado y usa verified=true si el resultado de ese hito se verificó. '
         + 'Para revisión, usa changesObservedByDashboard como evidencia de alcance basada en los archivos antes y después. '
         + 'Cuando no haya Git, revisa esos cambios, los archivos actuales y las pruebas. ';
-    const receipt = writable ? 'Después del último cambio, ejecuta las pruebas pertinentes desde el proyecto con un '
+    const receipt = writable && direct
+      ? 'Después del último cambio usa run_node_tests con las rutas de las pruebas Node del proyecto '
+        + 'y verifica su código de salida. Usa read_file para obtener el hash antes de reemplazar un archivo. '
+      : writable ? 'Después del último cambio, ejecuta las pruebas pertinentes desde el proyecto con un '
       + 'comando directo como npm test, node --test, pytest o go test, sin tuberías, redirecciones ni encadenamientos. '
       + 'Conserva su código de salida y entrega el resultado final si la comprobación es satisfactoria. ' : '';
     const resume = writable && run.resumedStep === step.id
@@ -655,18 +726,18 @@ function createRuntime({
       + 'Si tu hito está bloqueado, devuelve verified=false y explica el motivo.';
     return request({
       project, onEvent, onSpawn, writable, canRetryWritable, instructions, outputSchema: stepSchema,
-      context: JSON.stringify(projectContext(project, conversation)) + '\n' + runContext(run, step),
+      context: JSON.stringify(contextFor(project, conversation)) + '\n' + runContext(run, step),
     }, { kind: 'step', step, run, requiresVision: attachmentRequirements(conversation).requiresVision }, ({
       result, verificationSucceeded, toolActivity,
     }) => {
       const summary = text(result.text);
       const evidence = strings(result.evidence);
       if (!summary || !evidence || typeof result.verified !== 'boolean') {
-        throw invalidOutput('Codex no devolvió una verificación válida del hito.', toolActivity);
+        throw invalidOutput(`${providerName} no devolvió una verificación válida del hito.`, toolActivity);
       }
       const missingVerification = writable && !verificationSucceeded;
       const notes = missingVerification
-        ? ['El registro de Codex no contiene una verificación de pruebas exitosa para este hito.']
+        ? [`El registro de ${providerName} no contiene una verificación de pruebas exitosa para este hito.`]
         : !evidence.length ? ['El agente no devolvió evidencia concreta para verificar este hito.'] : [];
       return {
         text: [...notes, summary, ...evidence].join('\n'),
@@ -680,10 +751,10 @@ function createRuntime({
       project, onEvent, outputSchema: chatSchema,
       instructions: 'Responde la pregunta usando el contexto del proyecto. Si solicita cambios, explica qué se debe '
         + 'ajustar en el plan para volver a aprobarlo. Informa el avance a partir del estado registrado. Este turno es de solo lectura.',
-      context: JSON.stringify({ request: requestText, project: projectContext(project, conversation), work: workSnapshot(conversation.run) }),
+      context: JSON.stringify({ request: requestText, project: contextFor(project, conversation), work: workSnapshot(conversation.run) }),
     }, { kind: 'chat', ...attachmentRequirements(conversation) }, ({ result }) => {
       const answer = text(result.text);
-      if (!answer) throw invalidOutput('Codex no devolvió una respuesta para el chat.');
+      if (!answer) throw invalidOutput(`${providerName} no devolvió una respuesta para el chat.`);
       return answer;
     });
   }

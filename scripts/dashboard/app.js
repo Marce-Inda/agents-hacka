@@ -55,7 +55,8 @@ function renderRuntime() {
   if (!memory.runtime) return;
   ui.runtime.hidden = false;
   ui.runtime.dataset.on = String(memory.runtime.available);
-  ui.runtime.textContent = memory.runtime.available ? 'Codex disponible' : 'Codex no disponible';
+  const provider = memory.runtime.provider || 'Codex';
+  ui.runtime.textContent = memory.runtime.available ? `${provider} disponible` : `${provider} no disponible`;
   ui.runtime.title = memory.runtime.detail || '';
 }
 

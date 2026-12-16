@@ -20,6 +20,9 @@ This file captures project-specific patterns, coding preferences, common pitfall
 
 *Document patterns unique to this project that the team should follow.*
 
+### Architecture Documentation: Structure Matters for Multi-Component Systems
+When documenting a system with 71+ agents, 300+ skills, and multiple integration points, organize the documentation in discrete layers: (1) High-level capas arquitectónicas, (2) Individual component types with categorization tables, (3) Execution flows and orchestration logic, (4) Platform-specific integration patterns. This layered approach helps developers understand what ECC is (the layers) before diving into specific components. Without this structure, readers get lost in the breadth of features. See ARQUITECTURA.md for reference implementation.
+
 ### Example: API Error Handling
 ```typescript
 // Always use our custom ApiError class for consistent error responses

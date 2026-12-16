@@ -3,8 +3,21 @@
 const { setTimeout: pause } = require('node:timers/promises');
 const { providerFailure } = require('./model-routing.cjs');
 
-const ORIGIN = 'https://integrate.api.nvidia.com';
-const COMPLETIONS = ORIGIN + '/v1/chat/completions';
+const NVIDIA = {
+  id: 'nvidia',
+  label: 'NVIDIA',
+  endpoint: 'https://integrate.api.nvidia.com/v1/chat/completions',
+  pendingEndpoint: 'https://integrate.api.nvidia.com/v1/status/',
+  parameters: { reasoning_effort: 'low' },
+  toolParameters: { parallel_tool_calls: false },
+};
+const OPENROUTER = {
+  id: 'openrouter',
+  label: 'OpenRouter',
+  endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+  parameters: { provider: { require_parameters: true, max_price: { prompt: 0, completion: 0, request: 0 } } },
+};
+const OPENROUTER_FREE_MODEL = /^[a-z0-9_-]+\/[a-z0-9._-]+:free$/;
 const REQUEST_ID = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 const TOOL_ID = /^[\w:.-]{1,128}$/;
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -54,9 +67,9 @@ function matchesSchema(value, schema = {}) {
     ? matchesSchema(item, properties[key]) : schema.additionalProperties !== false);
 }
 
-async function readJson(response) {
+async function readJson(response, label) {
   const reader = response.body?.getReader();
-  if (!reader) throw invalid('NVIDIA devolvió una respuesta sin contenido.');
+  if (!reader) throw invalid(`${label} devolvió una respuesta sin contenido.`);
   const chunks = [];
   let size = 0;
   try {
@@ -66,7 +79,7 @@ async function readJson(response) {
       size += value.byteLength;
       if (size > MAX_BODY_BYTES) {
         await reader.cancel().catch(() => {});
-        throw invalid('La respuesta de NVIDIA supera el tamaño permitido.');
+        throw invalid(`La respuesta de ${label} supera el tamaño permitido.`);
       }
       chunks.push(value);
     }
@@ -76,28 +89,33 @@ async function readJson(response) {
   try {
     return JSON.parse(Buffer.concat(chunks).toString('utf8'));
   } catch {
-    throw invalid('NVIDIA devolvió una respuesta JSON inválida.');
+    throw invalid(`${label} devolvió una respuesta JSON inválida.`);
   }
 }
 
-function usage(onEvent, phase) {
-  onEvent({ kind: 'model-request', provider: 'nvidia', phase });
+function usage(onEvent, provider, phase) {
+  onEvent({ kind: 'model-request', provider, phase });
 }
 
-function responseError(status, payload) {
+function responseError(status, payload, label) {
+  const embeddedStatus = Number(payload?.error?.code);
+  if (status < 400 && Number.isInteger(embeddedStatus) && embeddedStatus >= 400 && embeddedStatus < 600) {
+    status = embeddedStatus;
+  }
   const diagnostics = [
-    payload?.error?.code, payload?.error?.message, payload?.detail,
+    payload?.error?.code, payload?.error?.metadata?.error_type, payload?.error?.message, payload?.detail,
   ].filter(value => typeof value === 'string');
   const reason = [401, 402, 403].includes(status) ? providerFailure(String(status)) :
     diagnostics.map(diagnostic => providerFailure(diagnostic.slice(0, 1024))).find(Boolean) ||
       (status === 404 ? 'unavailable' : providerFailure(String(status))) ||
       (status >= 400 && status < 500 ? 'invalid_output' : 'unavailable');
-  return turnError(reason, `La API de NVIDIA rechazó la solicitud (HTTP ${status}).`);
+  return turnError(reason, `La API de ${label} rechazó la solicitud (HTTP ${status}).`);
 }
 
-async function requestJson(url, { body, fetchImpl, apiKey, signal, onEvent }) {
+async function requestJson(url, { body, fetchImpl, apiKey, signal, onEvent, service }) {
+  const { id, label, pendingEndpoint } = service;
   signal.throwIfAborted();
-  usage(onEvent, 'started');
+  usage(onEvent, id, 'started');
   try {
     const response = await fetchImpl(url, {
       method: body === undefined ? 'GET' : 'POST',
@@ -109,37 +127,39 @@ async function requestJson(url, { body, fetchImpl, apiKey, signal, onEvent }) {
     });
     if (response.status === 202) {
       await response.body?.cancel();
+      if (!pendingEndpoint) throw invalid(`${label} devolvió una respuesta pendiente inesperada.`);
       return { requestId: response.headers.get('nvcf-reqid') };
     }
     if (!response.ok) {
-      const payload = await readJson(response).catch(() => null);
-      throw responseError(response.status, payload);
+      const payload = await readJson(response, label).catch(() => null);
+      throw responseError(response.status, payload, label);
     }
-    const payload = await readJson(response);
-    if (payload?.error) throw responseError(response.status, payload);
+    const payload = await readJson(response, label);
+    if (payload?.error) throw responseError(response.status, payload, label);
     return { payload };
   } catch (error) {
-    usage(onEvent, 'failed');
-    if (signal.aborted) throw turnError('timeout', 'NVIDIA excedió el tiempo asignado.');
+    usage(onEvent, id, 'failed');
+    if (signal.aborted) throw turnError('timeout', `${label} excedió el tiempo asignado.`);
     if (error?.providerFailure) throw error;
-    throw turnError('unavailable', 'No se pudo completar la solicitud a NVIDIA.');
+    throw turnError('unavailable', `No se pudo completar la solicitud a ${label}.`);
   }
 }
 
 async function completion({ model, messages, definitions, repair, outputSchema, ...options }) {
+  const { endpoint, pendingEndpoint, parameters, toolParameters, label } = options.service;
   const body = JSON.stringify({
-    model, messages, stream: false, max_tokens: 8192, temperature: 0.2, reasoning_effort: 'low',
-    ...(definitions.length ? { tools: definitions, tool_choice: repair ? 'none' : 'auto', parallel_tool_calls: false } : {}),
+    model, messages, stream: false, max_tokens: 8192, temperature: 0.2, ...parameters,
+    ...(definitions.length ? { tools: definitions, tool_choice: repair ? 'none' : 'auto', ...toolParameters } : {}),
     ...(repair ? { response_format: {
       type: 'json_schema', json_schema: { name: 'dashboard_result', schema: outputSchema },
     } } : {}),
   });
   if (Buffer.byteLength(body) > MAX_BODY_BYTES) throw invalid('El contexto del turno supera el tamaño permitido.');
 
-  let response = await requestJson(COMPLETIONS, { ...options, body });
+  let response = await requestJson(endpoint, { ...options, body });
   if (!Object.hasOwn(response, 'payload')) {
-    if (!REQUEST_ID.test(response.requestId)) throw invalid('NVIDIA devolvió una solicitud pendiente sin identificador válido.');
-    const pollUrl = ORIGIN + '/v1/status/' + response.requestId;
+    if (!REQUEST_ID.test(response.requestId)) throw invalid(`${label} devolvió una solicitud pendiente sin identificador válido.`);
+    const pollUrl = pendingEndpoint + response.requestId;
     do {
       await pause(500, undefined, { signal: options.signal });
       response = await requestJson(pollUrl, options);
@@ -148,7 +168,7 @@ async function completion({ model, messages, definitions, repair, outputSchema, 
   const message = response.payload?.choices?.[0]?.message;
   if (!object(message) || (message.role && message.role !== 'assistant') ||
       (message.tool_calls !== undefined && message.tool_calls !== null && !Array.isArray(message.tool_calls))) {
-    throw invalid('NVIDIA no devolvió un mensaje de asistente válido.');
+    throw invalid(`${label} no devolvió un mensaje de asistente válido.`);
   }
   return message;
 }
@@ -166,24 +186,24 @@ function resultFrom(content, schema) {
   return object(result) && matchesSchema(result, schema) ? result : null;
 }
 
-function parseCalls(calls, schemas, callIds) {
+function parseCalls(calls, schemas, callIds, label) {
   return calls.map(call => {
     const name = call?.function?.name;
     const raw = call?.function?.arguments;
     if (typeof call?.id !== 'string' || !TOOL_ID.test(call.id) || callIds.has(call.id) ||
         call.type !== 'function' || !schemas.has(name) || typeof raw !== 'string' ||
         Buffer.byteLength(raw) > MAX_TOOL_ARGUMENT_BYTES) {
-      throw invalid('NVIDIA solicitó una herramienta inválida.');
+      throw invalid(`${label} solicitó una herramienta inválida.`);
     }
 
     let args;
     try {
       args = JSON.parse(raw);
     } catch {
-      throw invalid('NVIDIA devolvió argumentos de herramienta inválidos.');
+      throw invalid(`${label} devolvió argumentos de herramienta inválidos.`);
     }
     if (!object(args) || !matchesSchema(args, schemas.get(name))) {
-      throw invalid('NVIDIA devolvió argumentos de herramienta inválidos.');
+      throw invalid(`${label} devolvió argumentos de herramienta inválidos.`);
     }
     callIds.add(call.id);
     return { id: call.id, name, raw, args };
@@ -217,8 +237,12 @@ const GUIDELINES = [
   'Devuelve al finalizar solo un objeto JSON, sin Markdown, conforme a este esquema:',
 ].join(' ');
 
-function createNvidiaTurn({ apiKey, fetchImpl = globalThis.fetch, model, createTools }) {
-  return async function nvidiaTurn({
+function createDirectTurn(service, { apiKey, fetchImpl = globalThis.fetch, model, createTools, redactSecrets = [] }) {
+  const { label } = service;
+  const secrets = [...new Set([apiKey, ...redactSecrets].filter(secret => typeof secret === 'string' && secret))]
+    .sort((a, b) => b.length - a.length);
+  const redact = value => secrets.reduce((clean, secret) => clean.replaceAll(secret, '[redactado]'), value);
+  return async function directTurn({
     project, instructions, context, outputSchema, writable = false, onEvent = () => {}, timeoutMs = 300000,
   }) {
     const signal = AbortSignal.timeout(timeoutMs);
@@ -226,7 +250,6 @@ function createNvidiaTurn({ apiKey, fetchImpl = globalThis.fetch, model, createT
     const definitions = toolkit.definitions;
     const schemas = new Map(definitions.map(({ function: entry }) => [entry.name, entry.parameters]));
     const callIds = new Set();
-    const redact = value => apiKey ? value.replaceAll(apiKey, '[redactado]') : value;
     let messages = [
       { role: 'system', content: redact(`${instructions}\n\n${GUIDELINES}\n${JSON.stringify(outputSchema)}`) },
       { role: 'user', content: redact(context) },
@@ -235,14 +258,14 @@ function createNvidiaTurn({ apiKey, fetchImpl = globalThis.fetch, model, createT
     let correctedCalls = false;
     try {
       for (let round = 0; round < MAX_ROUNDS; round++) {
-        const reply = await completion({ model, messages, definitions, repair, outputSchema, apiKey, fetchImpl, signal, onEvent });
+        const reply = await completion({ service, model, messages, definitions, repair, outputSchema, apiKey, fetchImpl, signal, onEvent });
         if (reply.tool_calls?.length) {
-          if (repair) throw invalid('NVIDIA intentó usar herramientas durante la corrección del resultado.');
-          if (reply.tool_calls.length > MAX_TOOLS_PER_ROUND) throw invalid('NVIDIA solicitó demasiadas herramientas en una respuesta.');
+          if (repair) throw invalid(`${label} intentó usar herramientas durante la corrección del resultado.`);
+          if (reply.tool_calls.length > MAX_TOOLS_PER_ROUND) throw invalid(`${label} solicitó demasiadas herramientas en una respuesta.`);
           let calls;
           const batchIds = new Set(callIds);
           try {
-            calls = parseCalls(reply.tool_calls, schemas, batchIds);
+            calls = parseCalls(reply.tool_calls, schemas, batchIds, label);
           } catch (error) {
             if (correctedCalls || error.providerFailure !== 'invalid_output') throw error;
             correctedCalls = true;
@@ -254,6 +277,7 @@ function createNvidiaTurn({ apiKey, fetchImpl = globalThis.fetch, model, createT
           const results = await collectResults(toolkit, calls, signal, redact);
           messages = [...messages, {
             role: 'assistant', content: typeof reply.content === 'string' ? redact(reply.content) : null,
+            ...reasoningContext(service, reply, redact),
             tool_calls: calls.map(({ id, name, raw }) => ({
               id, type: 'function', function: { name, arguments: redact(raw) },
             })),
@@ -265,19 +289,37 @@ function createNvidiaTurn({ apiKey, fetchImpl = globalThis.fetch, model, createT
         if (result) {
           return { result, verificationSucceeded: toolkit.verificationSucceeded(), toolActivity: toolkit.toolActivity() };
         }
-        if (repair) throw invalid('NVIDIA no devolvió un resultado conforme al esquema.');
+        if (repair) throw invalid(`${label} no devolvió un resultado conforme al esquema.`);
         const previous = typeof reply.content === 'string' ? redact(reply.content).slice(0, 16_384) : '';
         messages = [...messages, { role: 'assistant', content: previous || 'No pude producir un resultado.' }, {
           role: 'user', content: 'La respuesta anterior no cumplía el esquema. Devuelve el resultado final como JSON válido usando el contexto ya reunido.',
         }];
         repair = true;
       }
-      throw invalid('NVIDIA alcanzó el límite de interacciones de este turno.');
+      throw invalid(`${label} alcanzó el límite de interacciones de este turno.`);
     } catch (error) {
-      const failure = signal.aborted ? turnError('timeout', 'NVIDIA excedió el tiempo asignado.') : error;
+      const failure = signal.aborted ? turnError('timeout', `${label} excedió el tiempo asignado.`) : error;
       throw Object.assign(failure, { toolActivity: toolkit.toolActivity() });
     }
   };
 }
 
-module.exports = { createNvidiaTurn };
+function reasoningContext(service, reply, redact) {
+  if (service !== OPENROUTER || !Array.isArray(reply.reasoning_details)) return {};
+  const serialized = JSON.stringify(reply.reasoning_details);
+  // OpenRouter expects the original reasoning details when replaying a tool call.
+  return serialized === redact(serialized) ? { reasoning_details: reply.reasoning_details } : {};
+}
+
+function createNvidiaTurn(options) {
+  return createDirectTurn(NVIDIA, options);
+}
+
+function createOpenRouterTurn(options) {
+  if (!OPENROUTER_FREE_MODEL.test(options.model)) {
+    throw new Error('OpenRouter directo requiere un modelo gratuito explícito.');
+  }
+  return createDirectTurn(OPENROUTER, options);
+}
+
+module.exports = { createNvidiaTurn, createOpenRouterTurn };

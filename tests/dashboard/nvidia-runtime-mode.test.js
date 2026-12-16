@@ -9,7 +9,7 @@ const { createRuntime } = require('../../scripts/dashboard/runtime.cjs');
 
 test('direct NVIDIA readiness uses its own key and does not require Codex CLI', () => {
   const options = {
-    modelMode: 'nvidia-direct', binary: '/nonexistent/codex',
+    modelMode: 'nvidia-direct', binary: '/nonexistent/codex', openRouterApiKey: '',
     nvidiaWorkspaceRoot: os.tmpdir(), nvidiaSandboxAvailable: () => true,
   };
   assert.equal(createRuntime({ ...options, nvidiaApiKey: '' }).status().available, false);
@@ -24,6 +24,11 @@ test('direct NVIDIA readiness uses its own key and does not require Codex CLI', 
   }).status();
   assert.equal(unsupported.available, false);
   assert.match(unsupported.detail, /aislado/);
+  const withBackup = createRuntime({
+    ...options, nvidiaApiKey: 'test-key', openRouterApiKey: 'openrouter-test-key',
+  }).status();
+  assert.equal(withBackup.available, true);
+  assert.match(withBackup.detail, /respaldo gratuito de OpenRouter/);
 });
 
 test('direct NVIDIA rejects an external project before any provider request', async t => {

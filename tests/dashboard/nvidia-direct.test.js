@@ -2,10 +2,12 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { createNvidiaTurn } = require('../../scripts/dashboard/nvidia-direct.cjs');
+const { createNvidiaTurn, createOpenRouterTurn } = require('../../scripts/dashboard/nvidia-direct.cjs');
 
 const model = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
 const apiKey = 'nvapi-test-fixture-key';
+const openRouterKey = 'fixture-openrouter-key';
+const openRouterModel = 'nvidia/nemotron-3.5-super-vl:free';
 const definition = {
   type: 'function',
   function: {
@@ -29,11 +31,11 @@ function toolCall(args = '{"path":"README.md"}', name = 'read_file', id = 'tool-
   return { id, type: 'function', function: { name, arguments: args } };
 }
 
-function setup(replies, options = {}) {
+function setup(replies, options = {}, createTurn = createNvidiaTurn) {
   const requests = [];
   const events = [];
   const actions = [];
-  const turn = createNvidiaTurn({
+  const turn = createTurn({
     apiKey, model,
     fetchImpl: async (url, request) => {
       requests.push({ url, request, body: request.body === undefined ? null : JSON.parse(request.body) });
@@ -91,6 +93,57 @@ test('calls NVIDIA directly with private credentials and returns observed tool v
     { kind: 'model-request', provider: 'nvidia', phase: 'started' },
     { kind: 'model-request', provider: 'nvidia', phase: 'started' },
   ]);
+});
+
+test('uses a fixed OpenRouter endpoint, a free-only route, and the same validated tool loop', async () => {
+  const reasoning = [{ type: 'reasoning.text', text: 'Leer el proyecto' }];
+  const { requests, events, actions, run } = setup([
+    Response.json({ choices: [{ message: {
+      role: 'assistant', content: null, tool_calls: [toolCall()], reasoning_details: reasoning,
+    }, finish_reason: 'tool_calls' }] }),
+    answer(JSON.stringify({ text: apiKey })),
+  ], { apiKey: openRouterKey, model: openRouterModel, redactSecrets: [apiKey] }, createOpenRouterTurn);
+  const result = await run({ context: JSON.stringify({ accidentallyIncluded: apiKey, openRouterKey }) });
+
+  assert.equal(result.result.text, '[redactado]');
+  assert.equal(actions.length, 1);
+  assert.equal(requests[0].url, 'https://openrouter.ai/api/v1/chat/completions');
+  assert.equal(new Headers(requests[0].request.headers).get('authorization'), 'Bearer ' + openRouterKey);
+  assert.equal(requests[0].request.redirect, 'error');
+  assert.equal(requests[0].body.model, openRouterModel);
+  assert.deepEqual(requests[0].body.provider, {
+    require_parameters: true, max_price: { prompt: 0, completion: 0, request: 0 },
+  });
+  assert.equal(requests[0].body.reasoning_effort, undefined);
+  assert.deepEqual(requests[0].body.tools, [definition]);
+  assert.ok(requests.every(({ request }) => !request.body.includes(apiKey) && !request.body.includes(openRouterKey)));
+  assert.deepEqual(requests[1].body.messages.at(-2).reasoning_details, reasoning);
+  assert.deepEqual(requests[1].body.messages.at(-1), {
+    role: 'tool', tool_call_id: 'tool-call-1', content: '{"content":"Project introduction"}',
+  });
+  assert.deepEqual(events, Array.from({ length: 2 }, () =>
+    ({ kind: 'model-request', provider: 'openrouter', phase: 'started' })));
+});
+
+test('rejects a non-free OpenRouter model before sending any request', () => {
+  assert.throws(() => setup([], { model: 'nvidia/nemotron-3.5-super-vl' }, createOpenRouterTurn),
+    /gratuito/i);
+});
+
+test('reports OpenRouter quota and never polls a deferred OpenRouter response', async () => {
+  for (const [response, reason] of [
+    [Response.json({ error: { code: 429, message: openRouterKey } }), 'rate_limit'],
+    [Response.json({ error: { code: 402, message: openRouterKey } }, { status: 402 }), 'shared_quota'],
+    [new Response(null, { status: 202, headers: { Location: 'https://untrusted.example' } }), 'invalid_output'],
+  ]) {
+    const { run, requests, events } = setup([response],
+      { model: openRouterModel, apiKey: openRouterKey }, createOpenRouterTurn);
+    await assert.rejects(run(), error => error.providerFailure === reason &&
+      error.message.includes('OpenRouter') && !error.message.includes(openRouterKey));
+    assert.equal(requests.length, 1);
+    assert.deepEqual(events, ['started', 'failed'].map(phase =>
+      ({ kind: 'model-request', provider: 'openrouter', phase })));
+  }
 });
 
 test('repairs structured output once with tools disabled and validates nested fields locally', async () => {

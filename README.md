@@ -1174,6 +1174,12 @@ last edit to verify a writing step. Use text-based Node.js projects and put
 briefing text in the task or in the imported project files. The direct mode
 uses a server-side API key and works without Codex CLI or its login.
 
+For a direct OpenRouter fallback, also provide `OPENROUTER_API_KEY` to the
+dashboard server. A quota or rate-limit response from NVIDIA sends the
+current turn to OpenRouter's free Nemotron 3.5 Super VL endpoint. The dashboard
+records the switch and usage for both providers. If an approved turn already
+changed files, review the partial changes before continuing the run.
+
 **NVIDIA models through the local LiteLLM proxy**
 
 With Node.js 20.6 or newer and [uv](https://docs.astral.sh/uv/), you can run

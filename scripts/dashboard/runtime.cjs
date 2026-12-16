@@ -425,6 +425,17 @@ function gatewayUrl(value) {
 }
 
 const PROVIDER_LABELS = { nvidia: 'NVIDIA', openrouter: 'OpenRouter' };
+const DEFAULT_OPENROUTER_FALLBACK_MODELS = ['nvidia/nemotron-3.5-super-vl:free'];
+const OPENROUTER_FREE_MODEL = /^[a-z0-9_-]+\/[a-z0-9._-]+:free$/;
+// Fallos temporales que justifican pasar al siguiente modelo. Se excluyen
+// authentication (clave inválida) e invalid_output (se reintenta el mismo modelo).
+const DIRECT_FALLBACK_FAILURES = new Set(['rate_limit', 'shared_quota', 'unavailable', 'timeout']);
+
+function openRouterFallbackModels(list) {
+  const models = String(list || '').split(',').map(item => item.trim()).filter(Boolean);
+  const valid = [...new Set(models.filter(model => OPENROUTER_FREE_MODEL.test(model)))];
+  return valid.length ? valid : DEFAULT_OPENROUTER_FALLBACK_MODELS;
+}
 const RETRYABLE_FAILURES = new Set(['rate_limit', 'unavailable', 'timeout', 'needs_stronger_model', 'invalid_output']);
 const TEMPORARY_PROVIDER_FAILURES = new Set(['rate_limit', 'shared_quota', 'unavailable', 'timeout']);
 
@@ -485,6 +496,9 @@ function createRuntime({
   modelToken = process.env.ECC_DASHBOARD_MODEL_TOKEN,
   nvidiaApiKey = process.env.NVIDIA_API_KEY,
   nvidiaFetch = globalThis.fetch,
+  openRouterApiKey = process.env.OPENROUTER_API_KEY,
+  openRouterFetch = globalThis.fetch,
+  openRouterFallbackList = process.env.ECC_DASHBOARD_FALLBACK_MODELS,
   nvidiaTools,
   nvidiaWorkspaceRoot,
   nvidiaSandboxAvailable = nvidiaTools ? () => true
@@ -496,7 +510,9 @@ function createRuntime({
   const url = gatewayUrl(modelUrl);
   const fallbackUrl = openRouterUrl ? gatewayUrl(openRouterUrl) : null;
   const direct = modelMode === 'nvidia-direct';
-  const providerName = direct ? 'NVIDIA' : 'Codex';
+  const directNvidiaKey = typeof nvidiaApiKey === 'string' ? nvidiaApiKey.trim() : '';
+  const directOpenRouterKey = typeof openRouterApiKey === 'string' ? openRouterApiKey.trim() : '';
+  const providerName = direct ? 'El modelo' : 'Codex';
   const contextFor = direct ? directProjectContext : projectContext;
   function executable() {
     return spawn === spawnProcess ? resolveExecutable(binary) : binary;
@@ -505,13 +521,15 @@ function createRuntime({
   function status() {
     if (direct) {
       const provider = 'NVIDIA';
-      if (typeof nvidiaApiKey !== 'string' || !nvidiaApiKey.trim()) {
+      if (!directNvidiaKey) {
         return { available: false, provider, detail: 'Configura NVIDIA_API_KEY para usar NVIDIA directo.' };
       }
       if (!nvidiaWorkspaceRoot || !nvidiaSandboxAvailable()) {
         return { available: false, provider, detail: 'NVIDIA directo requiere un espacio de trabajo y un entorno aislado para pruebas Node.' };
       }
-      return { available: true, provider, detail: 'NVIDIA directo. Los turnos usan la API de NVIDIA.' };
+      return { available: true, provider, detail: directOpenRouterKey
+        ? 'NVIDIA directo con respaldo gratuito de OpenRouter.'
+        : 'NVIDIA directo. Los turnos usan la API de NVIDIA.' };
     }
     const available = Boolean(executable());
     if (available && modelMode === 'nvidia') {
@@ -596,22 +614,46 @@ function createRuntime({
     }
   }
 
-  async function requestNvidia(options, validate) {
+  async function requestDirect(options, validate) {
     const project = managedProject(options.project, nvidiaWorkspaceRoot);
-    const { createNvidiaTurn } = require('./nvidia-direct.cjs');
+    const { createNvidiaTurn, createOpenRouterTurn } = require('./nvidia-direct.cjs');
     const createTools = nvidiaTools || require('./nvidia-tools.cjs').createNvidiaTools;
-    const model = MODEL_IDS.super;
-    const turn = createNvidiaTurn({ apiKey: nvidiaApiKey.trim(), fetchImpl: nvidiaFetch, model, createTools });
-    options.onEvent?.({ kind: 'model', provider: 'nvidia', model, text: `Modelo NVIDIA: ${model}.` });
-    try {
-      return validate(await turn({ ...options, project, timeoutMs }), model);
-    } catch (error) {
-      const reason = error.providerFailure;
-      if (!MODEL_FAILURE_MESSAGES[reason]) throw error;
-      options.onEvent?.({ kind: 'provider-diagnostic', text: text(error.message, 400) });
-      const failure = providerTurnError(`NVIDIA detuvo el turno porque ${MODEL_FAILURE_MESSAGES[reason]}.`, reason);
-      if (reason === 'invalid_output' || (options.writable && error.toolActivity)) failure.retryableProviderFailure = true;
-      throw failure;
+    const redactSecrets = [directNvidiaKey, directOpenRouterKey].filter(Boolean);
+    const deadline = Date.now() + timeoutMs;
+    const choices = [{ provider: 'nvidia', model: MODEL_IDS.super, create: createNvidiaTurn,
+      apiKey: directNvidiaKey, fetchImpl: nvidiaFetch }];
+    if (directOpenRouterKey) {
+      for (const model of openRouterFallbackModels(openRouterFallbackList)) {
+        choices.push({ provider: 'openrouter', model, create: createOpenRouterTurn,
+          apiKey: directOpenRouterKey, fetchImpl: openRouterFetch });
+      }
+    }
+    for (const [index, { provider, model, create, apiKey, fetchImpl }] of choices.entries()) {
+      const label = PROVIDER_LABELS[provider];
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw providerTurnError('Se agotó el tiempo del turno.', 'timeout');
+      const turn = create({ apiKey, fetchImpl, model, createTools, redactSecrets });
+      options.onEvent?.({ kind: 'model', provider, model, text: `Modelo ${label}: ${model}.` });
+      try {
+        return validate(await turn({ ...options, project, timeoutMs: remaining }), model);
+      } catch (error) {
+        const reason = error.providerFailure;
+        const message = MODEL_FAILURE_MESSAGES[reason];
+        if (!message) throw error;
+        options.onEvent?.({ kind: 'provider-diagnostic', text: text(error.message, 400) });
+        const next = choices[index + 1];
+        if (next && DIRECT_FALLBACK_FAILURES.has(reason)) {
+          if (options.writable && (error.toolActivity || !options.canRetryWritable?.())) {
+            throw providerTurnError(`${label} detuvo el turno porque ${message}. Revisa los cambios parciales antes de continuar.`, reason);
+          }
+          options.onEvent?.({ kind: 'model-fallback',
+            text: `Se cambia de ${label} a ${PROVIDER_LABELS[next.provider]} (${next.model}) porque ${message}.` });
+          continue;
+        }
+        const failure = providerTurnError(`${label} detuvo el turno porque ${message}.`, reason);
+        if (reason === 'invalid_output' || (options.writable && error.toolActivity)) failure.retryableProviderFailure = true;
+        throw failure;
+      }
     }
   }
 
@@ -620,7 +662,7 @@ function createRuntime({
     if (!readiness.available) throw new Error(readiness.detail);
     if (direct) {
       if (route.requiresVision) throw new Error('NVIDIA directo todavía no admite adjuntos de imagen.');
-      return requestNvidia(options, validate);
+      return requestDirect(options, validate);
     }
     if (modelMode === 'codex') return validate(await attempt(options, null, timeoutMs));
 

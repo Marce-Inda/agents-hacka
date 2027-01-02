@@ -7,6 +7,8 @@ const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { SPECIALIST_REVIEWERS } = require('../../skills/orchestrate-project/scripts/plan.cjs');
 const { MODEL_IDS, OPENROUTER_MODELS, modelRoute, providerFailure } = require('./model-routing.cjs');
+const { attachmentRequirements } = require('./vision-attachments.cjs');
+const { createDirectRunner } = require('./runtime-direct.cjs');
 
 const MAX_LINE = 1024 * 1024;
 const MAX_EVENTS = 100;
@@ -161,14 +163,6 @@ function managedProject(project, dataDirectory) {
     // Missing or inaccessible project paths are reported by the dashboard.
   }
   throw new Error('NVIDIA directo requiere una carpeta administrada por el dashboard. Crea un proyecto o importa sus archivos.');
-}
-
-function attachmentRequirements(conversation) {
-  const attachments = conversation.attachments || [];
-  return {
-    hasAttachments: attachments.length > 0,
-    requiresVision: attachments.some(attachment => /\.(?:png|jpe?g|webp|gif)$/i.test(attachment.path)),
-  };
 }
 
 function workSnapshot(run) {
@@ -424,18 +418,7 @@ function gatewayUrl(value) {
   return null;
 }
 
-const PROVIDER_LABELS = { nvidia: 'NVIDIA', openrouter: 'OpenRouter' };
-const DEFAULT_OPENROUTER_FALLBACK_MODELS = ['nvidia/nemotron-3.5-super-vl:free'];
-const OPENROUTER_FREE_MODEL = /^[a-z0-9_-]+\/[a-z0-9._-]+:free$/;
-// Fallos temporales que justifican pasar al siguiente modelo. Se excluyen
-// authentication (clave inválida) e invalid_output (se reintenta el mismo modelo).
-const DIRECT_FALLBACK_FAILURES = new Set(['rate_limit', 'shared_quota', 'unavailable', 'timeout']);
-
-function openRouterFallbackModels(list) {
-  const models = String(list || '').split(',').map(item => item.trim()).filter(Boolean);
-  const valid = [...new Set(models.filter(model => OPENROUTER_FREE_MODEL.test(model)))];
-  return valid.length ? valid : DEFAULT_OPENROUTER_FALLBACK_MODELS;
-}
+const PROVIDER_LABELS = { nvidia: 'NVIDIA', openrouter: 'OpenRouter', local: 'Colab/Local', 'local-strong': 'Colab A100' };
 const RETRYABLE_FAILURES = new Set(['rate_limit', 'unavailable', 'timeout', 'needs_stronger_model', 'invalid_output']);
 const TEMPORARY_PROVIDER_FAILURES = new Set(['rate_limit', 'shared_quota', 'unavailable', 'timeout']);
 
@@ -499,6 +482,13 @@ function createRuntime({
   openRouterApiKey = process.env.OPENROUTER_API_KEY,
   openRouterFetch = globalThis.fetch,
   openRouterFallbackList = process.env.ECC_DASHBOARD_FALLBACK_MODELS,
+  localModelUrl = process.env.ECC_DASHBOARD_LOCAL_MODEL_URL || '',
+  localModel = process.env.ECC_DASHBOARD_LOCAL_MODEL || '',
+  localModelToken = process.env.ECC_DASHBOARD_LOCAL_MODEL_TOKEN || '',
+  localStrongModelUrl = process.env.ECC_DASHBOARD_LOCAL_STRONG_MODEL_URL || '',
+  localStrongModel = process.env.ECC_DASHBOARD_LOCAL_STRONG_MODEL || '',
+  localPriority = process.env.ECC_DASHBOARD_LOCAL_PRIORITY || 'primary',
+  localFetch = globalThis.fetch,
   nvidiaTools,
   nvidiaWorkspaceRoot,
   nvidiaSandboxAvailable = nvidiaTools ? () => true
@@ -510,8 +500,13 @@ function createRuntime({
   const url = gatewayUrl(modelUrl);
   const fallbackUrl = openRouterUrl ? gatewayUrl(openRouterUrl) : null;
   const direct = modelMode === 'nvidia-direct';
-  const directNvidiaKey = typeof nvidiaApiKey === 'string' ? nvidiaApiKey.trim() : '';
-  const directOpenRouterKey = typeof openRouterApiKey === 'string' ? openRouterApiKey.trim() : '';
+  const directRunner = createDirectRunner({
+    gatewayUrl, managedProject, providerLabels: PROVIDER_LABELS,
+    modelFailureMessages: MODEL_FAILURE_MESSAGES, providerTurnError, sanitizeText: text,
+    timeoutMs, nvidiaApiKey, nvidiaFetch, openRouterApiKey, openRouterFetch, openRouterFallbackList,
+    localModelUrl, localModel, localModelToken, localStrongModelUrl, localStrongModel,
+    localPriority, localFetch, nvidiaTools, nvidiaWorkspaceRoot, nvidiaSandboxAvailable,
+  });
   const providerName = direct ? 'El modelo' : 'Codex';
   const contextFor = direct ? directProjectContext : projectContext;
   function executable() {
@@ -519,18 +514,7 @@ function createRuntime({
   }
 
   function status() {
-    if (direct) {
-      const provider = 'NVIDIA';
-      if (!directNvidiaKey) {
-        return { available: false, provider, detail: 'Configura NVIDIA_API_KEY para usar NVIDIA directo.' };
-      }
-      if (!nvidiaWorkspaceRoot || !nvidiaSandboxAvailable()) {
-        return { available: false, provider, detail: 'NVIDIA directo requiere un espacio de trabajo y un entorno aislado para pruebas Node.' };
-      }
-      return { available: true, provider, detail: directOpenRouterKey
-        ? 'NVIDIA directo con respaldo gratuito de OpenRouter.'
-        : 'NVIDIA directo. Los turnos usan la API de NVIDIA.' };
-    }
+    if (direct) return directRunner.status();
     const available = Boolean(executable());
     if (available && modelMode === 'nvidia') {
       if (!url) return { available: false, detail: 'La URL del puente de NVIDIA debe ser local y terminar en /v1.' };
@@ -614,56 +598,10 @@ function createRuntime({
     }
   }
 
-  async function requestDirect(options, validate) {
-    const project = managedProject(options.project, nvidiaWorkspaceRoot);
-    const { createNvidiaTurn, createOpenRouterTurn } = require('./nvidia-direct.cjs');
-    const createTools = nvidiaTools || require('./nvidia-tools.cjs').createNvidiaTools;
-    const redactSecrets = [directNvidiaKey, directOpenRouterKey].filter(Boolean);
-    const deadline = Date.now() + timeoutMs;
-    const choices = [{ provider: 'nvidia', model: MODEL_IDS.super, create: createNvidiaTurn,
-      apiKey: directNvidiaKey, fetchImpl: nvidiaFetch }];
-    if (directOpenRouterKey) {
-      for (const model of openRouterFallbackModels(openRouterFallbackList)) {
-        choices.push({ provider: 'openrouter', model, create: createOpenRouterTurn,
-          apiKey: directOpenRouterKey, fetchImpl: openRouterFetch });
-      }
-    }
-    for (const [index, { provider, model, create, apiKey, fetchImpl }] of choices.entries()) {
-      const label = PROVIDER_LABELS[provider];
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) throw providerTurnError('Se agotó el tiempo del turno.', 'timeout');
-      const turn = create({ apiKey, fetchImpl, model, createTools, redactSecrets });
-      options.onEvent?.({ kind: 'model', provider, model, text: `Modelo ${label}: ${model}.` });
-      try {
-        return validate(await turn({ ...options, project, timeoutMs: remaining }), model);
-      } catch (error) {
-        const reason = error.providerFailure;
-        const message = MODEL_FAILURE_MESSAGES[reason];
-        if (!message) throw error;
-        options.onEvent?.({ kind: 'provider-diagnostic', text: text(error.message, 400) });
-        const next = choices[index + 1];
-        if (next && DIRECT_FALLBACK_FAILURES.has(reason)) {
-          if (options.writable && (error.toolActivity || !options.canRetryWritable?.())) {
-            throw providerTurnError(`${label} detuvo el turno porque ${message}. Revisa los cambios parciales antes de continuar.`, reason);
-          }
-          options.onEvent?.({ kind: 'model-fallback',
-            text: `Se cambia de ${label} a ${PROVIDER_LABELS[next.provider]} (${next.model}) porque ${message}.` });
-          continue;
-        }
-        const failure = providerTurnError(`${label} detuvo el turno porque ${message}.`, reason);
-        if (reason === 'invalid_output' || (options.writable && error.toolActivity)) failure.retryableProviderFailure = true;
-        throw failure;
-      }
-    }
-  }
-
   async function request(options, route, validate) {
     const readiness = status();
     if (!readiness.available) throw new Error(readiness.detail);
-    if (direct) {
-      if (route.requiresVision) throw new Error('NVIDIA directo todavía no admite adjuntos de imagen.');
-      return requestDirect(options, validate);
-    }
+    if (direct) return directRunner.request(options, route, validate);
     if (modelMode === 'codex') return validate(await attempt(options, null, timeoutMs));
 
     if (projectContainsCredentials(options.project, credentialDirectory)) {
@@ -702,7 +640,7 @@ function createRuntime({
   async function intake({ project, conversation, text: requestText, onEvent }) {
     const existing = project.mode === 'existing';
     return request({
-      project, onEvent, outputSchema: existing ? intakeSchema : mvpIntakeSchema,
+      project, conversation, onEvent, outputSchema: existing ? intakeSchema : mvpIntakeSchema,
       instructions: 'Inspecciona el proyecto en solo lectura. Resume el pedido, propone entre uno y ocho criterios '
         + 'de aceptación verificables y elige revisores ECC únicamente para el código afectado. '
         + 'En assignments, describe en español el trabajo concreto de cada rol aplicable a este pedido. '
@@ -767,7 +705,7 @@ function createRuntime({
       + phase + slice + resume + receipt + 'Respeta el esquema JSON y devuelve evidencia concreta en evidence. '
       + 'Si tu hito está bloqueado, devuelve verified=false y explica el motivo.';
     return request({
-      project, onEvent, onSpawn, writable, canRetryWritable, instructions, outputSchema: stepSchema,
+      project, conversation, onEvent, onSpawn, writable, canRetryWritable, instructions, outputSchema: stepSchema,
       context: JSON.stringify(contextFor(project, conversation)) + '\n' + runContext(run, step),
     }, { kind: 'step', step, run, requiresVision: attachmentRequirements(conversation).requiresVision }, ({
       result, verificationSucceeded, toolActivity,
@@ -790,7 +728,7 @@ function createRuntime({
 
   async function chat({ project, conversation, text: requestText, onEvent }) {
     return request({
-      project, onEvent, outputSchema: chatSchema,
+      project, conversation, onEvent, outputSchema: chatSchema,
       instructions: 'Responde la pregunta usando el contexto del proyecto. Si solicita cambios, explica qué se debe '
         + 'ajustar en el plan para volver a aprobarlo. Informa el avance a partir del estado registrado. Este turno es de solo lectura.',
       context: JSON.stringify({ request: requestText, project: contextFor(project, conversation), work: workSnapshot(conversation.run) }),

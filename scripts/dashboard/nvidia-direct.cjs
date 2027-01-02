@@ -21,6 +21,7 @@ const OPENROUTER_FREE_MODEL = /^[a-z0-9_-]+\/[a-z0-9._-]+:free$/;
 const REQUEST_ID = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 const TOOL_ID = /^[\w:.-]{1,128}$/;
 const MAX_BODY_BYTES = 1024 * 1024;
+const MAX_MULTIMODAL_BODY_BYTES = 12 * 1024 * 1024;
 const MAX_TOOL_ARGUMENT_BYTES = 192 * 1024;
 const MAX_TOOL_RESULT_BYTES = 48 * 1024;
 const MAX_ROUNDS = 16;
@@ -120,7 +121,8 @@ async function requestJson(url, { body, fetchImpl, apiKey, signal, onEvent, serv
     const response = await fetchImpl(url, {
       method: body === undefined ? 'GET' : 'POST',
       headers: {
-        Accept: 'application/json', Authorization: 'Bearer ' + apiKey,
+        Accept: 'application/json',
+        ...(apiKey ? { Authorization: 'Bearer ' + apiKey } : {}),
         ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
       },
       body, redirect: 'error', signal,
@@ -145,16 +147,17 @@ async function requestJson(url, { body, fetchImpl, apiKey, signal, onEvent, serv
   }
 }
 
-async function completion({ model, messages, definitions, repair, outputSchema, ...options }) {
-  const { endpoint, pendingEndpoint, parameters, toolParameters, label } = options.service;
+async function completion({ model, messages, definitions, repair, outputSchema, hasImages = false, ...options }) {
+  const { endpoint, pendingEndpoint, parameters, toolParameters, label, maxTokens = 8192 } = options.service;
   const body = JSON.stringify({
-    model, messages, stream: false, max_tokens: 8192, temperature: 0.2, ...parameters,
+    model, messages, stream: false, ...(maxTokens ? { max_tokens: maxTokens } : {}), temperature: 0.2, ...parameters,
     ...(definitions.length ? { tools: definitions, tool_choice: repair ? 'none' : 'auto', ...toolParameters } : {}),
     ...(repair ? { response_format: {
       type: 'json_schema', json_schema: { name: 'dashboard_result', schema: outputSchema },
     } } : {}),
   });
-  if (Buffer.byteLength(body) > MAX_BODY_BYTES) throw invalid('El contexto del turno supera el tamaño permitido.');
+  const limit = hasImages ? MAX_MULTIMODAL_BODY_BYTES : MAX_BODY_BYTES;
+  if (Buffer.byteLength(body) > limit) throw invalid('El contexto del turno supera el tamaño permitido.');
 
   let response = await requestJson(endpoint, { ...options, body });
   if (!Object.hasOwn(response, 'payload')) {
@@ -243,22 +246,37 @@ function createDirectTurn(service, { apiKey, fetchImpl = globalThis.fetch, model
     .sort((a, b) => b.length - a.length);
   const redact = value => secrets.reduce((clean, secret) => clean.replaceAll(secret, '[redactado]'), value);
   return async function directTurn({
-    project, instructions, context, outputSchema, writable = false, onEvent = () => {}, timeoutMs = 300000,
+    project, instructions, context, images = [], outputSchema, writable = false, onEvent = () => {}, timeoutMs = 300000,
   }) {
     const signal = AbortSignal.timeout(timeoutMs);
     const toolkit = createTools({ project, writable, onEvent });
     const definitions = toolkit.definitions;
     const schemas = new Map(definitions.map(({ function: entry }) => [entry.name, entry.parameters]));
     const callIds = new Set();
+    const safeContext = redact(context);
+    if (Buffer.byteLength(safeContext) > MAX_BODY_BYTES) {
+      throw invalid('El contexto del turno supera el tamaño permitido.');
+    }
+    const validImages = Array.isArray(images)
+      ? images.filter(img => typeof img?.dataUrl === 'string' && img.dataUrl.startsWith('data:image/'))
+      : [];
+    const userContent = validImages.length
+      ? [{ type: 'text', text: safeContext }, ...validImages.map(({ dataUrl }) => ({
+        type: 'image_url', image_url: { url: dataUrl },
+      }))]
+      : safeContext;
     let messages = [
       { role: 'system', content: redact(`${instructions}\n\n${GUIDELINES}\n${JSON.stringify(outputSchema)}`) },
-      { role: 'user', content: redact(context) },
+      { role: 'user', content: userContent },
     ];
     let repair = false;
     let correctedCalls = false;
     try {
       for (let round = 0; round < MAX_ROUNDS; round++) {
-        const reply = await completion({ service, model, messages, definitions, repair, outputSchema, apiKey, fetchImpl, signal, onEvent });
+        const reply = await completion({
+          service, model, messages, definitions, repair, outputSchema,
+          hasImages: validImages.length > 0, apiKey, fetchImpl, signal, onEvent,
+        });
         if (reply.tool_calls?.length) {
           if (repair) throw invalid(`${label} intentó usar herramientas durante la corrección del resultado.`);
           if (reply.tool_calls.length > MAX_TOOLS_PER_ROUND) throw invalid(`${label} solicitó demasiadas herramientas en una respuesta.`);
@@ -311,6 +329,20 @@ function reasoningContext(service, reply, redact) {
   return serialized === redact(serialized) ? { reasoning_details: reply.reasoning_details } : {};
 }
 
+function localGatewayUrl(value) {
+  try {
+    const url = new URL(value);
+    if (['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) &&
+        ['http:', 'https:'].includes(url.protocol) && /^\/v1\/?$/.test(url.pathname) &&
+        !url.username && !url.password && !url.search && !url.hash) {
+      return url.origin + '/v1';
+    }
+  } catch {
+    // Malformed URLs fail closed below.
+  }
+  return null;
+}
+
 function createNvidiaTurn(options) {
   return createDirectTurn(NVIDIA, options);
 }
@@ -322,4 +354,25 @@ function createOpenRouterTurn(options) {
   return createDirectTurn(OPENROUTER, options);
 }
 
-module.exports = { createNvidiaTurn, createOpenRouterTurn };
+function createLocalOpenAITurn({
+  baseUrl, providerId = 'local', providerLabel = 'Colab/Local', apiKey = '', ...options
+}) {
+  const normalized = localGatewayUrl(baseUrl);
+  if (!normalized) {
+    throw new Error('El servidor local/Colab debe usar una URL local (127.0.0.1/localhost) terminada en /v1.');
+  }
+  if (typeof options.model !== 'string' || !options.model.trim()) {
+    throw new Error('El servidor local/Colab requiere un nombre de modelo.');
+  }
+  const service = {
+    id: providerId,
+    label: providerLabel,
+    endpoint: normalized + '/chat/completions',
+    maxTokens: null,
+    parameters: {},
+    toolParameters: {},
+  };
+  return createDirectTurn(service, { ...options, apiKey: typeof apiKey === 'string' ? apiKey.trim() : '' });
+}
+
+module.exports = { createNvidiaTurn, createOpenRouterTurn, createLocalOpenAITurn };

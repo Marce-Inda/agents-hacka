@@ -8,7 +8,7 @@ const { captureWorkspace, compareWorkspaces } = require('./workspace-baseline.cj
 const MAX_EVENTS = 100;
 const MAX_MESSAGES = 200;
 const MAX_REQUEST = 16000;
-const PROVIDERS = ['nvidia', 'openrouter'];
+const PROVIDERS = ['nvidia', 'openrouter', 'local', 'local-strong'];
 
 function httpError(statusCode, message) {
   return Object.assign(new Error(message), { statusCode });
@@ -55,7 +55,8 @@ function recordStepEvent(step, value) {
   const { model } = value;
   const provider = value.provider ?? 'nvidia';
   const validModel = provider === 'nvidia' ? /^nvidia\/[a-z0-9.-]{1,100}$/.test(model)
-    : provider === 'openrouter' && /^[a-z0-9.-]{1,64}\/[a-z0-9.-]{1,100}:free$/.test(model);
+    : provider === 'openrouter' ? /^[a-z0-9.-]{1,64}\/[a-z0-9.-]{1,100}:free$/.test(model)
+    : (provider === 'local' || provider === 'local-strong') && /^[a-zA-Z0-9._:/-]{1,120}$/.test(model);
   if (!validModel) return next;
   return {
     ...next,

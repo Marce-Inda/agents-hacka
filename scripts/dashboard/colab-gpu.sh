@@ -6,8 +6,9 @@ set -euo pipefail
 #
 # Uso:
 #   ./scripts/dashboard/colab-gpu.sh usage
-#   ./scripts/dashboard/colab-gpu.sh start [L4|A100] [modelo] [puerto]
-#   ./scripts/dashboard/colab-gpu.sh stop [L4|A100|all]
+#   ./scripts/dashboard/colab-gpu.sh start [L4|A100|T4] [modelo] [puerto]
+#   ./scripts/dashboard/colab-gpu.sh rehearsal [L4|A100|T4] [modelo] [puerto]
+#   ./scripts/dashboard/colab-gpu.sh stop [L4|A100|T4|all]
 
 CMD="${1:-help}"
 TIER="${2:-L4}"
@@ -87,6 +88,8 @@ case "$CMD" in
     EXTRA_VLLM_ARGS=""
     if [ "$TIER_UPPER" = "T4" ]; then
       EXTRA_VLLM_ARGS="--dtype half --max-model-len 8192"
+    elif [ "$TIER_UPPER" = "L4" ]; then
+      EXTRA_VLLM_ARGS="--max-model-len 16384"
     fi
 
     echo "[2/3] Verificando vLLM en venv aislado (/content/vllm-venv)..."
@@ -129,14 +132,80 @@ case "$CMD" in
       "/content/vllm-venv/bin/vllm serve '${MODEL}' --host 127.0.0.1 --port '${PORT}' --enable-auto-tool-choice --tool-call-parser hermes --gpu-memory-utilization 0.90 ${EXTRA_VLLM_ARGS}"
     ;;
 
+  rehearsal)
+    require_cmd colab
+    require_cmd ssh
+    require_cmd node
+
+    SESSION="$(session_for "$TIER_UPPER")"
+    MODEL="${3:-$(default_model_for "$TIER_UPPER")}"
+    PORT="${4:-$(default_port_for "$TIER_UPPER")}"
+    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+    EXTRA_VLLM_ARGS=""
+    if [ "$TIER_UPPER" = "T4" ]; then
+      EXTRA_VLLM_ARGS="--dtype half --max-model-len 8192"
+    elif [ "$TIER_UPPER" = "L4" ]; then
+      EXTRA_VLLM_ARGS="--max-model-len 16384"
+    fi
+
+    TUNNEL_PID=""
+    cleanup() {
+      echo ""
+      echo "[cleanup] Cerrando túnel SSH y apagando sesión Colab '$SESSION'..."
+      if [ -n "$TUNNEL_PID" ]; then
+        kill "$TUNNEL_PID" 2>/dev/null || true
+      fi
+      colab stop -s "$SESSION" 2>/dev/null || true
+      colab usage || true
+    }
+    trap cleanup EXIT INT TERM
+
+    echo "[ensayo] Preparando sesión Colab '$SESSION' con GPU $TIER_UPPER..."
+    if ! colab sessions 2>/dev/null | grep -Fq "$SESSION"; then
+      colab new -s "$SESSION" --gpu "$TIER_UPPER"
+    fi
+
+    echo "[ensayo] Verificando vLLM en venv aislado (/content/vllm-venv)..."
+    colab ssh -s "$SESSION" -- bash -lc "
+      set -e
+      export PATH=\"\$HOME/.local/bin:\$PATH\"
+      if [ ! -x /content/vllm-venv/bin/vllm ]; then
+        if ! command -v uv >/dev/null 2>&1; then
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+        fi
+        uv venv --clear /content/vllm-venv
+        uv pip install --python /content/vllm-venv/bin/python vllm
+      fi
+    "
+
+    echo "[ensayo] Levantando túnel SSH + vLLM ($MODEL) en 127.0.0.1:${PORT}..."
+    ssh \
+      -L "127.0.0.1:${PORT}:127.0.0.1:${PORT}" \
+      -o "ProxyCommand=colab ssh --proxy-mode -s ${SESSION}" \
+      -o StrictHostKeyChecking=no \
+      -o UserKnownHostsFile=/dev/null \
+      -o ServerAliveInterval=30 \
+      root@colab \
+      "/content/vllm-venv/bin/vllm serve '${MODEL}' --host 127.0.0.1 --port '${PORT}' --enable-auto-tool-choice --tool-call-parser hermes --gpu-memory-utilization 0.90 ${EXTRA_VLLM_ARGS}" \
+      >/tmp/colab-rehearsal-vllm.log 2>&1 &
+    TUNNEL_PID=$!
+
+    ECC_DASHBOARD_LOCAL_MODEL_URL="http://127.0.0.1:${PORT}/v1" \
+    ECC_DASHBOARD_LOCAL_MODEL="${MODEL}" \
+    node "${SCRIPT_DIR}/colab-smoke-test.cjs"
+    ;;
+
   *)
     cat <<'EOF'
 Uso:
   ./scripts/dashboard/colab-gpu.sh usage
-  ./scripts/dashboard/colab-gpu.sh start [L4|A100] [modelo] [puerto]
-  ./scripts/dashboard/colab-gpu.sh stop [L4|A100|all]
+  ./scripts/dashboard/colab-gpu.sh start [L4|A100|T4] [modelo] [puerto]
+  ./scripts/dashboard/colab-gpu.sh rehearsal [L4|A100|T4] [modelo] [puerto]
+  ./scripts/dashboard/colab-gpu.sh stop [L4|A100|T4|all]
 
 Ejemplos:
+  ./scripts/dashboard/colab-gpu.sh rehearsal L4
   ./scripts/dashboard/colab-gpu.sh start L4 Qwen/Qwen2.5-VL-7B-Instruct 8000
   ./scripts/dashboard/colab-gpu.sh start L4 Qwen/Qwen2.5-Coder-14B-Instruct-AWQ 8000
   ./scripts/dashboard/colab-gpu.sh start A100 Qwen/Qwen2.5-Coder-32B-Instruct-AWQ 8001

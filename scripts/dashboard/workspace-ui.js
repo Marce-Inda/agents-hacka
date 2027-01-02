@@ -11,7 +11,12 @@ const eventLabels = Object.freeze({
   started: 'Inicio', test: 'Prueba', verified: 'Verificación',
 });
 const stepMarkers = Object.freeze({ completed: '✓', running: '›', queued: '·', blocked: '!' });
-const providerLabels = Object.freeze({ nvidia: 'NVIDIA', openrouter: 'OpenRouter' });
+const providerLabels = Object.freeze({
+  nvidia: 'NVIDIA',
+  openrouter: 'OpenRouter',
+  local: 'Colab/Local',
+  'local-strong': 'Colab A100',
+});
 const projectArt = Object.freeze({ greenfield: 'katana-desenfundada.webp', existing: 'katana-en-vaina.webp' });
 
 export function element(tag, attrs = {}, ...children) {
@@ -144,8 +149,22 @@ export function createSetup(mode, projects, handlers) {
     element('legend', {}, existing ? 'Archivos y carpetas' : 'Documentación de referencia'),
     files.view),
   element('div', { className: 'form-actions' }, submitButton));
+  const modeSwitch = element('div', { className: 'setup-modes', role: 'group', 'aria-label': 'Tipo de proyecto' },
+    element('button', {
+      type: 'button',
+      className: existing ? 'button' : 'button primary',
+      'aria-pressed': String(!existing),
+      click: () => { if (existing) handlers.onSwitchMode?.('greenfield'); },
+    }, 'Empezar desde cero'),
+    element('button', {
+      type: 'button',
+      className: existing ? 'button primary' : 'button',
+      'aria-pressed': String(existing),
+      click: () => { if (!existing) handlers.onSwitchMode?.('existing'); },
+    }, 'Proyecto existente'));
   return element('section', { className: 'setup', 'aria-labelledby': 'setup-title' },
     button('← Inicio', handlers.onHome, 'button back'),
+    modeSwitch,
     element('header', { className: 'setup-header' },
       element('div', {},
         element('h1', { id: 'setup-title' }, existing ? 'Abrir un proyecto existente' : 'Empezar desde cero'),

@@ -1,12 +1,13 @@
 import {
-  createAttachments, createComposer, createLanding, createMessage, createProjectContinuity, createRunView, createSetup, element,
+  createAttachments, createComposer, createFilePicker, createLanding, createMessage, createProjectContinuity, createRunView, createSetup, element,
 } from './workspace-ui.js';
 
 const byId = id => document.getElementById(id);
 const ui = Object.fromEntries([
   'main', 'layout', 'history', 'history-content', 'history-toggle', 'chat', 'chat-toggle',
-  'chat-form', 'chat-messages', 'chat-input', 'theme-toggle', 'runtime', 'notice', 'notice-message',
+  'chat-form', 'chat-messages', 'chat-input', 'chat-files', 'theme-toggle', 'runtime', 'notice', 'notice-message',
 ].map(id => [id, byId(id)]));
+const chatFiles = createFilePicker();
 
 const mobile = matchMedia('(max-width: 690px)');
 const memory = {
@@ -42,9 +43,13 @@ async function api(path, body) {
 }
 
 function renderPanels() {
+  const hasConversation = Boolean(memory.conversation);
   ui.history.hidden = !memory.historyOpen;
-  ui.chat.hidden = !memory.chatOpen || !memory.conversation;
-  ui['chat-toggle'].disabled = !memory.conversation;
+  ui.chat.hidden = !memory.chatOpen || !hasConversation;
+  ui['chat-toggle'].setAttribute('aria-disabled', String(!hasConversation));
+  ui['chat-toggle'].title = hasConversation
+    ? (ui.chat.hidden ? 'Abrir chat del proyecto' : 'Ocultar chat del proyecto')
+    : 'Abre o crea un proyecto para usar el chat';
   ui['chat-toggle'].setAttribute('aria-expanded', String(!ui.chat.hidden));
   ui['history-toggle'].setAttribute('aria-expanded', String(memory.historyOpen));
   ui.layout.classList.toggle('history-closed', !memory.historyOpen);
@@ -214,10 +219,12 @@ function leaveConversation() {
   memory.chatOpen = false;
   memory.stepPreferences.clear();
   ui['chat-input'].value = '';
+  chatFiles.clear();
 }
 
 function showHome() {
   leaveConversation();
+  notice('');
   if (mobile.matches) memory.historyOpen = false;
   rememberConversation(null);
   ui.main.replaceChildren(createLanding(memory.projects, showSetup, resumeProject));
@@ -228,13 +235,20 @@ function showHome() {
 
 function showSetup(mode) {
   leaveConversation();
+  notice('');
+  if (mobile.matches) memory.historyOpen = false;
   const saved = memory.projects.filter(project => project.mode === mode);
   ui.main.replaceChildren(createSetup(mode, saved, {
-    onCreate: (form, submit) => createProject(mode, form, submit), onHome: showHome, onResume: resumeProject,
+    onCreate: (form, submit) => createProject(mode, form, submit),
+    onHome: showHome,
+    onResume: resumeProject,
+    onSwitchMode: showSetup,
   }));
+  ui.main.setAttribute('aria-busy', 'false');
   window.scrollTo(0, 0);
   ui.main.querySelector('#project-name')?.focus({ preventScroll: true });
   renderPanels();
+  renderHistory();
 }
 
 function startSelection() {
@@ -300,6 +314,7 @@ async function createProject(mode, form, button) {
   if (mode === 'existing' && !target && !form.files.length) {
     return notice('Indica la ruta del repositorio o adjunta sus archivos.');
   }
+  notice('');
   button.disabled = true;
   try {
     const files = await Promise.all(form.files.map(file => encodeFile(file, mode === 'existing' && !target)));
@@ -458,6 +473,10 @@ function toggleHistory() {
 }
 
 function toggleChat(force = !memory.chatOpen) {
+  if (force && !memory.conversation) {
+    notice('Abre o crea un proyecto primero para usar el chat.');
+    return;
+  }
   memory.chatOpen = force && Boolean(memory.conversation);
   if (memory.chatOpen && mobile.matches) memory.historyOpen = false;
   renderPanels();
@@ -472,8 +491,9 @@ function setTheme(theme) {
 }
 
 function bindControls() {
+  ui['chat-files'].replaceChildren(chatFiles.view);
   byId('home-button').addEventListener('click', showHome);
-  byId('new-project').addEventListener('click', showHome);
+  byId('new-project').addEventListener('click', () => showSetup('greenfield'));
   byId('close-notice').addEventListener('click', () => notice(''));
   byId('close-chat').addEventListener('click', () => toggleChat(false));
   ui['history-toggle'].addEventListener('click', toggleHistory);
@@ -481,8 +501,8 @@ function bindControls() {
   ui['theme-toggle'].addEventListener('click', () => setTheme(document.documentElement.dataset.theme === 'light' ? 'dark' : 'light'));
   ui['chat-form'].addEventListener('submit', event => {
     event.preventDefault();
-    submitMessage(ui['chat-input'].value, event.submitter?.value || 'chat', [], event.submitter,
-      () => { ui['chat-input'].value = ''; });
+    submitMessage(ui['chat-input'].value, event.submitter?.value || 'chat', chatFiles.getFiles(), event.submitter,
+      () => { ui['chat-input'].value = ''; chatFiles.clear(); });
   });
   document.addEventListener('keydown', event => {
     if (event.key !== 'Escape') return;

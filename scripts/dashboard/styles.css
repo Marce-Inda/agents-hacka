@@ -63,6 +63,18 @@ button:disabled {
   cursor: not-allowed;
   opacity: .57;
 }
+.chat-toggle[aria-disabled="true"] {
+  opacity: .72;
+}
+.setup-modes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+  margin-bottom: 1rem;
+}
+.chat-files .file-actions {
+  margin-top: .35rem;
+}
 button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible,summary:focus-visible,main:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 3px;

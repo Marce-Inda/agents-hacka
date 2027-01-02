@@ -20,8 +20,9 @@
     </div>
     <div class="topbar-group">
       <span id="runtime" class="runtime" role="status" hidden></span>
+      <a class="button" href="/catalog" target="_blank" rel="noopener noreferrer" title="Explorar agentes, skills y herramientas ECC">Catálogo</a>
       <button id="theme-toggle" class="icon-button theme-button" type="button" aria-label="Cambiar tema" title="Cambiar tema"><span aria-hidden="true">◐</span></button>
-      <button id="chat-toggle" class="button chat-toggle" type="button" aria-controls="chat" aria-expanded="false" disabled><span class="pane-icon pane-icon-right" aria-hidden="true"></span> Chat</button>
+      <button id="chat-toggle" class="button chat-toggle" type="button" aria-controls="chat" aria-expanded="false" aria-disabled="true" title="Abre o crea un proyecto para usar el chat"><span class="pane-icon pane-icon-right" aria-hidden="true"></span> Chat</button>
     </div>
   </header>
   <div id="layout" class="layout">
@@ -38,6 +39,7 @@
       <form id="chat-form" class="chat-form">
         <label for="chat-input">Pregunta o ajuste</label>
         <textarea id="chat-input" rows="3" maxlength="16000" required placeholder="Por ejemplo, ¿qué pruebas faltan?"></textarea>
+        <div id="chat-files" class="chat-files"></div>
         <div class="chat-actions">
           <button class="button" type="submit" value="chat">Enviar</button>
           <button class="button primary" type="submit" value="plan">Actualizar plan</button>

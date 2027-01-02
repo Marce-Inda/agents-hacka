@@ -64,26 +64,29 @@ async function runAll() {
     assert.strictEqual(result, 'completely_unknown');
   })) passed++; else failed++;
 
-  if (await runTestAsync('detectLanguage() with navigator.language = "es-MX" returns "es"', async () => {
-    const originalNavigator = global.navigator;
+  const withNavigator = async (value, fn) => {
+    const descriptor = Object.getOwnPropertyDescriptor(global, 'navigator');
+    Object.defineProperty(global, 'navigator', { configurable: true, writable: true, value });
     try {
-      global.navigator = { language: 'es-MX' };
+      return await fn();
+    } finally {
+      if (descriptor) Object.defineProperty(global, 'navigator', descriptor);
+      else delete global.navigator;
+    }
+  };
+
+  if (await runTestAsync('detectLanguage() with navigator.language = "es-MX" returns "es"', async () => {
+    await withNavigator({ language: 'es-MX' }, () => {
       const result = detectLanguage();
       assert.strictEqual(result, 'es');
-    } finally {
-      global.navigator = originalNavigator;
-    }
+    });
   })) passed++; else failed++;
 
   if (await runTestAsync('detectLanguage() with unsupported language returns "en"', async () => {
-    const originalNavigator = global.navigator;
-    try {
-      global.navigator = { language: 'fr-FR' };
+    await withNavigator({ language: 'fr-FR' }, () => {
       const result = detectLanguage();
       assert.strictEqual(result, 'en');
-    } finally {
-      global.navigator = originalNavigator;
-    }
+    });
   })) passed++; else failed++;
 
   if (await runTestAsync('SUPPORTED_LANGS.length === 12', async () => {
